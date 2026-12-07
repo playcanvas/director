@@ -1,7 +1,7 @@
 {
   "name": "@playcanvas/inspector",
-  "version": "0.5.0",
-  "description": "A debug panel for PlayCanvas apps: the entity hierarchy, assets, frame graph, render targets, textures, meshes, materials, scripts, cameras, memory, shaders and physics of a running app",
+  "version": "0.6.0",
+  "description": "A debug panel for PlayCanvas apps: the entity hierarchy, assets, frame graph, render targets, textures, meshes, materials, scripts, cameras, layers, memory, shaders and physics of a running app",
   "author": "PlayCanvas <support@playcanvas.com>",
   "homepage": "https://github.com/playcanvas/inspector#readme",
   "bugs": {

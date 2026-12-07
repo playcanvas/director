@@ -1,7 +1,7 @@
 # @playcanvas/inspector, vendored
 
 `src/`, `LICENSE` and `package.json` are copied unchanged from
-[playcanvas/inspector](https://github.com/playcanvas/inspector) at `7021409` (0.5.0), while it is pre-1.0.
+[playcanvas/inspector](https://github.com/playcanvas/inspector) at `3706ae0` (0.6.0), while it is pre-1.0.
 Fixes go upstream as pull requests, then this copy is refreshed. A copy installed or linked in an app's
 `node_modules/@playcanvas/inspector` is served instead of this one.
 

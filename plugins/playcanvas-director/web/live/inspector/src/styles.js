@@ -906,6 +906,267 @@ ${ICON_RULES}
         color: #9ad7ff;
     }
 
+    /* the snapshots of a tab, between its list and the properties */
+    .pci-snapshots {
+        flex: 0 0 auto;
+        display: flex;
+        flex-direction: column;
+        border-top: 1px solid var(--pci-border-strong);
+        background: var(--pci-bar);
+    }
+
+    .pci-snapshots .pci-subbar {
+        gap: 4px 6px;
+        border-bottom: none;
+    }
+
+    .pci-snaptitle {
+        margin-right: auto;
+        color: var(--pci-text-label);
+        font-weight: 600;
+    }
+
+    .pci-snapshots .pci-btn {
+        padding: 1px 8px;
+    }
+
+    /* four rows, then it scrolls */
+    .pci-snapbody {
+        flex: 0 0 84px;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+    }
+
+    .pci-list.pci-snaplist {
+        padding: 0 0 4px;
+    }
+
+    .pci-snaphint {
+        padding: 2px 8px;
+        color: var(--pci-text-muted);
+        font-size: 11px;
+    }
+
+    /* a treemap tab, closed from its cross */
+    .pci-tab.pci-tab-closable {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding-right: 4px;
+    }
+
+    .pci-tab-close {
+        width: 14px;
+        height: 14px;
+        border-radius: 4px;
+        font-size: 12px;
+        line-height: 13px;
+        text-align: center;
+        color: var(--pci-text-muted);
+    }
+
+    .pci-tab-close:hover {
+        background: var(--pci-pressed);
+        color: var(--pci-text);
+    }
+
+    /* a treemap has the whole height, the properties put away while it shows */
+    .pci-body.pci-full .pci-hierarchy {
+        flex: 1 1 auto !important;
+    }
+
+    .pci-body.pci-full .pci-splitter,
+    .pci-body.pci-full .pci-properties {
+        display: none;
+    }
+
+    .pci-treemap .pci-subbar {
+        flex-wrap: nowrap;
+        gap: 4px 10px;
+    }
+
+    .pci-treemap .pci-group .pci-btn {
+        padding: 1px 7px;
+    }
+
+    .pci-tm-summary {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .pci-tm-scale {
+        min-width: 36px;
+        text-align: center;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .pci-tm-crumbs {
+        flex: 0 0 auto;
+        padding: 4px 8px;
+        color: var(--pci-text-secondary);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .pci-tm-crumb {
+        font: inherit;
+        color: var(--pci-text);
+        background: none;
+        border: none;
+        padding: 0;
+        text-decoration: underline;
+        cursor: pointer;
+    }
+
+    .pci-tm-dim {
+        color: var(--pci-text-muted);
+    }
+
+    .pci-tm-view {
+        flex: 1 1 auto;
+        min-height: 0;
+        margin: 0 8px;
+        border-radius: 6px;
+        outline: none;
+    }
+
+    .pci-tm-view.pci-tm-pan {
+        cursor: grab;
+    }
+
+    .pci-tm-view.pci-tm-panning,
+    .pci-tm-view.pci-tm-panning .pci-tm-head {
+        cursor: grabbing;
+        user-select: none;
+    }
+
+    .pci-tm-box {
+        position: relative;
+        overflow: hidden;
+    }
+
+    .pci-tm-group {
+        position: absolute;
+        border: 1px solid var(--pci-border-strong);
+        border-radius: 4px;
+        overflow: hidden;
+    }
+
+    .pci-tm-head {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        height: 16px;
+        padding: 0 5px;
+        background: var(--pci-raised);
+        color: var(--pci-text-secondary);
+        font-size: 10.5px;
+        line-height: 16px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        cursor: zoom-in;
+    }
+
+    .pci-tm-head:hover {
+        color: var(--pci-text);
+        text-decoration: underline;
+    }
+
+    .pci-tm-leaf {
+        position: absolute;
+        overflow: hidden;
+        border: 1px solid var(--pci-bg);
+        border-radius: 3px;
+        padding: 1px 4px;
+        color: #ffffff;
+        font-size: 10.5px;
+        line-height: 1.25;
+    }
+
+    .pci-tm-leaf:hover {
+        outline: 2px solid var(--pci-text);
+        outline-offset: -2px;
+    }
+
+    /* a box that shows what it measured in the tab listing it */
+    .pci-tm-leaf.pci-tm-link {
+        cursor: pointer;
+    }
+
+    .pci-tm-leaf span {
+        position: relative;
+        display: block;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .pci-tm-size {
+        opacity: 0.85;
+        font-family: var(--pci-mono);
+    }
+
+    /* comparing: a neutral box, with the bytes added or removed marked */
+    .pci-tm-leaf.pci-tm-cmp,
+    .pci-tm-legend i.pci-tm-same {
+        background: #2e3a3c;
+        color: var(--pci-text);
+    }
+
+    .pci-tm-part {
+        position: absolute;
+    }
+
+    .pci-tm-added {
+        background: #a83a3a;
+    }
+
+    /* stripes as well as colour, so removed does not rely on telling red from green */
+    .pci-tm-removed {
+        background: repeating-linear-gradient(45deg, #1f7a1f, #1f7a1f 4px, #145214 4px, #145214 8px);
+    }
+
+    .pci-tm-legend {
+        flex: 0 0 auto;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 2px 12px;
+        padding: 5px 8px 6px;
+        color: var(--pci-text-label);
+        font-size: 10.5px;
+    }
+
+    .pci-tm-legend i {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        margin-right: 4px;
+        border-radius: 2px;
+        vertical-align: -1px;
+    }
+
+    .pci-tm-tip {
+        position: fixed;
+        z-index: 3;
+        max-width: 360px;
+        padding: 5px 8px;
+        background: var(--pci-raised);
+        color: var(--pci-text);
+        border: 1px solid var(--pci-border-strong);
+        border-radius: 6px;
+        box-shadow: var(--pci-shadow);
+        overflow-wrap: anywhere;
+        pointer-events: none;
+    }
+
     .pci-tree {
         flex: 1 1 auto;
         overflow: auto;

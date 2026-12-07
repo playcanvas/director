@@ -1,24 +1,25 @@
 import {
-    Asset, Color, Component, Entity, FramePass, GraphNode, LAYERID_UI, Material, Mesh, MeshInstance, RenderPassForward, RenderTarget, Shader, Texture
+    Asset, Color, Component, Entity, FramePass, GraphNode, Layer, LAYERID_UI, Material, Mesh, MeshInstance, RenderPassForward, RenderTarget, Shader, Texture
 } from 'playcanvas';
 
 import { TextureRenderer } from './renderers/texture-renderer.js';
 import { WireRenderer } from './renderers/wire-renderer.js';
 
 import { pushResourceUsage } from './asset-usage.js';
-import { ASSET_SORTS, assetRows, buildAssetModel, collectAssets } from './asset-view.js';
+import { ASSET_SORTS, assetRows, assetSnapshot, buildAssetModel, collectAssets } from './asset-view.js';
 import { buildCameraModel, cameraRows, collectCameras } from './camera-view.js';
+import { buildLayerModel, collectSubLayers, layerRows } from './layer-view.js';
 import { ContextMenu } from './context-menu.js';
 import { copyGroup, copyList, copyListRow, copySubject, stringifyCopy } from './copy-json.js';
 import { INSTANCES_PER_PAGE, LayerStepSelection, buildPassModel, buildStepModel, captureFrameGraph, passRows, profilerName } from './frame-graph-view.js';
-import { bufferKind, bufferOwners, buildBufferModel, KIND_NAMES, memoryRows, videoMemory } from './memory-view.js';
+import { bufferKind, bufferOwners, buildBufferModel, KIND_NAMES, memoryRows, memorySnapshot, videoMemory } from './memory-view.js';
 import { HierarchyView, filterSuggestions } from './hierarchy-view.js';
 import { ListView } from './list-view.js';
 import {
     buildMaterialModel, materialListRows, materialsUsingShader, materialsUsingTexture, surveyMaterials,
     usedByMaterialsSection
 } from './material-view.js';
-import { buildMeshModel, meshBytes, meshListRows, meshNote, surveyMeshes } from './mesh-view.js';
+import { buildMeshModel, meshBytes, meshListRows, meshNote, meshSnapshot, surveyMeshes } from './mesh-view.js';
 import { formatBytes, formatName, passDisplayName } from './model.js';
 import { TOOLS as MCP_TOOLS, endPerfSession, validate as validateMcpArgs } from './mcp-tools.js';
 import { buildComponentModel, buildNodeModel, meshInstanceRows } from './node-model.js';
@@ -33,8 +34,10 @@ import { LogCapture } from './log-capture.js';
 import { PropertyView } from './property-view.js';
 import { RefRegistry } from './ref-registry.js';
 import { buildScriptModel, isScriptClass, scriptListRows, surveyScripts } from './script-view.js';
-import { buildRenderTargetModel, formatChannels, isDepthFormat, previewAttachments, previewSupport, renderTargetRows, storedBottomUp } from './render-target-view.js';
-import { buildShaderModel, collectShaders, shaderRows, stateName } from './shader-view.js';
+import { buildRenderTargetModel, formatChannels, isDepthFormat, previewAttachments, previewSupport, renderTargetRows, renderTargetSnapshot, storedBottomUp } from './render-target-view.js';
+import { buildShaderModel, collectShaders, shaderRows, shaderSnapshot, stateName } from './shader-view.js';
+import { SnapshotPanel, createSnapshotList } from './snapshot-view.js';
+import { TreemapView } from './treemap-view.js';
 import { styles } from './styles.js';
 import { installTooltip, setTip } from './tooltip.js';
 import { CameraFly, CameraOrbit, CanvasCapture, RENDER_MODES, ViewportPicker, WireframeMode, isScreenCamera, screenCameraAt } from './viewport-tools.js';
@@ -50,6 +53,8 @@ import { TRANSFORM_POINTER_EVENTS, TransformTool } from './transform-tool.js';
 /** @import { CopyTarget } from './property-view.js' */
 /** @import { TransformMode } from './transform-tool.js' */
 /** @import { McpHost, McpTool } from './mcp-tools.js' */
+/** @import { SnapshotContent, SnapshotList } from './snapshot-view.js' */
+/** @import { TreemapData } from './treemap-view.js' */
 
 /**
  * Options for {@link Inspector}.
@@ -149,6 +154,7 @@ const PERF_SERIES_NAMES = {
 const TAB_TIPS = {
     hierarchy: 'The entity tree, and the components and properties of the selected entity',
     cameras: 'The cameras of the scene in render order, with where they draw, their render mode and a way to fly each',
+    layers: 'The layers of the composition in the order they render, each opaque and transparent half apart, with the cameras, lights and mesh instances of each and a way to hide it',
     assets: 'The assets of the registry, and what uses each',
     passes: 'The passes that rendered the last frame, with the layers, draws and targets of each',
     perf: 'Record frames and chart their CPU and GPU time, draw calls, memory and events over the whole capture.\nClick a frame to see everything recorded for it, drag to select frames, scroll to zoom, Shift+drag to pan,\ndouble-click to see the whole capture. A dashed line marks the display interval, red ticks the hitches',
@@ -467,7 +473,9 @@ class Inspector {
     _nextPropertyRefresh = 0;
 
     /**
-     * @type {'hierarchy'|'cameras'|'assets'|'passes'|'perf'|'targets'|'textures'|'meshes'|'materials'|'scripts'|'memory'|'shaders'|'physics'}
+     * The tab shown: one of the fixed tabs, or a treemap tab, by its id.
+     *
+     * @type {'hierarchy'|'cameras'|'layers'|'assets'|'passes'|'perf'|'targets'|'textures'|'meshes'|'materials'|'scripts'|'memory'|'shaders'|'physics'|`treemap${number}`}
      * @private
      */
     _tab = 'hierarchy';
@@ -733,6 +741,79 @@ class Inspector {
     _cameraList;
 
     /**
+     * @type {ListView}
+     * @private
+     */
+    _layerList;
+
+    /**
+     * The layers hidden from the Layers tab, each turned off until shown again, reset or the panel
+     * closes. A layer the app turns back on itself meanwhile is left to it.
+     *
+     * @type {Set<Layer>}
+     * @private
+     */
+    _hiddenLayers = new Set();
+
+    /**
+     * The snapshots captured on each tab that takes them, kept here rather than with the panel's
+     * elements, which are built again when the panel docks back from its own window.
+     *
+     * @type {Map<string, SnapshotList>}
+     * @private
+     */
+    _snapshots = new Map();
+
+    /**
+     * The snapshots section of each tab that takes them, by tab.
+     *
+     * @type {Record<string, SnapshotPanel>}
+     * @private
+     */
+    _snapshotPanels = {};
+
+    /**
+     * The treemap tabs open, by id, each showing a snapshot or two compared, with the tab the
+     * snapshots came from. Kept here, so the tabs are built again with the panel.
+     *
+     * @type {Map<string, { source: string, key: string, data: TreemapData, view: TreemapView|null }>}
+     * @private
+     */
+    _treemapTabs = new Map();
+
+    /**
+     * The number the id of the next treemap tab takes.
+     *
+     * @type {number}
+     * @private
+     */
+    _nextTreemap = 1;
+
+    /**
+     * The tab bar.
+     *
+     * @type {HTMLElement}
+     * @private
+     */
+    _tabsEl;
+
+    /**
+     * The body of the panel: the tabs over the properties.
+     *
+     * @type {HTMLElement}
+     * @private
+     */
+    _bodyEl;
+
+    /**
+     * The button on the Layers tab that shows the hidden layers again.
+     *
+     * @type {HTMLButtonElement}
+     * @private
+     */
+    _showLayersBtn;
+
+    /**
      * The render mode applied from the Cameras tab.
      *
      * @type {HTMLSelectElement}
@@ -948,6 +1029,21 @@ class Inspector {
             fly: target => this._startFly(target),
             flying: this._fly?.camera ?? null,
             unavailable: this._transformTool ? 'Turn the gizmo off to fly a camera' : null
+        }
+    });
+
+    /**
+     * Model builder for the property view when a layer is selected.
+     *
+     * @param {Layer} layer - The layer.
+     * @returns {PropertySection[]} The sections.
+     * @private
+     */
+    _layerModel = layer => buildLayerModel(layer, {
+        app: this._app,
+        layerActions: {
+            hide: (target, hidden) => this._hideLayer(target, hidden),
+            hidden: target => this._hiddenLayers.has(target)
         }
     });
 
@@ -1918,12 +2014,14 @@ class Inspector {
 
         // body: a tabbed list over the properties, with a draggable splitter
         const body = el('div', 'pci-body');
+        this._bodyEl = body;
         this._hierarchyEl = el('div', 'pci-hierarchy');
 
         const tabs = el('div', 'pci-tabs');
+        this._tabsEl = tabs;
         this._tabButtons = {};
         const tabList = [
-            ['hierarchy', 'Hierarchy'], ['cameras', 'Cameras'], ['assets', 'Assets'], ['passes', 'Frame graph'], ['perf', 'Performance'],
+            ['hierarchy', 'Hierarchy'], ['cameras', 'Cameras'], ['layers', 'Layers'], ['assets', 'Assets'], ['passes', 'Frame graph'], ['perf', 'Performance'],
             ['targets', 'Render targets'], ['textures', 'Textures'], ['meshes', 'Meshes'], ['materials', 'Materials'], ['scripts', 'Scripts'], ['memory', 'Memory'],
             ['shaders', 'Shaders'], ['physics', 'Physics']
         ];
@@ -2050,7 +2148,8 @@ class Inspector {
         this._previewNote = el('div', 'pci-note pci-note-info');
         this._previewNote.style.display = 'none';
         const targetList = el('div', 'pci-list');
-        targetPanel.append(targetBar, this._previewNote, targetList);
+        targetPanel.append(targetBar, this._previewNote, targetList,
+            this._snapshotSection('targets', 'Render targets', () => renderTargetSnapshot(this._app.graphicsDevice)));
 
         // textures: the same live preview for the selected texture
         const texturePanel = el('div', 'pci-listpanel');
@@ -2071,14 +2170,14 @@ class Inspector {
         const assetBar = el('div', 'pci-subbar');
         this._assetSort = this._makeSelect(assetBar, 'Sort by', ASSET_SORTS, 'The order of the asset list');
         const assetList = el('div', 'pci-list');
-        assetPanel.append(assetBar, assetList);
+        assetPanel.append(assetBar, assetList, this._snapshotSection('assets', 'Assets', () => assetSnapshot(this._app.assets)));
 
         // meshes: a note when some vertex buffers belong to no mesh found, over the list
         const meshPanel = el('div', 'pci-listpanel');
         this._meshNote = el('div', 'pci-note pci-note-info');
         this._meshNote.style.display = 'none';
         const meshList = el('div', 'pci-list');
-        meshPanel.append(this._meshNote, meshList);
+        meshPanel.append(this._meshNote, meshList, this._snapshotSection('meshes', 'Meshes', () => meshSnapshot(surveyMeshes(this._app), this._app.assets)));
 
         // materials: a plain list
         const materialPanel = el('div', 'pci-listpanel');
@@ -2100,6 +2199,17 @@ class Inspector {
         cameraBar.appendChild(this._resetViewBtn);
         const cameraList = el('div', 'pci-list');
         cameraPanel.append(cameraBar, cameraList);
+
+        // layers: the composition in render order, with a way to show the hidden ones again
+        const layerPanel = el('div', 'pci-listpanel');
+        const layerBar = el('div', 'pci-subbar');
+        this._showLayersBtn = /** @type {HTMLButtonElement} */ (el('button', 'pci-btn', 'Show all'));
+        setTip(this._showLayersBtn, 'Turn the layers hidden here back on');
+        this._showLayersBtn.disabled = true;
+        this._showLayersBtn.addEventListener('click', () => this._showHiddenLayers());
+        layerBar.appendChild(this._showLayersBtn);
+        const layerList = el('div', 'pci-list');
+        layerPanel.append(layerBar, layerList);
         this._renderMode.addEventListener('change', () => this._applyRenderMode());
         // choosing a camera shows its render mode, and changes nothing until a mode is picked
         this._renderScope.addEventListener('change', () => {
@@ -2116,12 +2226,13 @@ class Inspector {
         // memory: a group per kind of resource, each opening to its buffers
         const memoryPanel = el('div', 'pci-listpanel');
         const bufferList = el('div', 'pci-list');
-        memoryPanel.append(bufferList);
+        memoryPanel.append(bufferList,
+            this._snapshotSection('memory', 'Memory', () => memorySnapshot(this._app.graphicsDevice, bufferOwners(this._app))));
 
         // shaders: a plain list
         const shaderPanel = el('div', 'pci-listpanel');
         const shaderList = el('div', 'pci-list');
-        shaderPanel.append(shaderList);
+        shaderPanel.append(shaderList, this._snapshotSection('shaders', 'Shaders', () => shaderSnapshot(this._app.graphicsDevice)));
 
         for (const input of [this._previewToggle, this._previewAttachment, this._previewChannels, this._texturePreviewToggle, this._textureChannels, this._assetSort]) {
             input.addEventListener('change', () => this._saveSettings());
@@ -2183,11 +2294,13 @@ class Inspector {
             materials: materialPanel,
             scripts: scriptPanel,
             cameras: cameraPanel,
+            layers: layerPanel,
             memory: memoryPanel,
             shaders: shaderPanel,
             physics: physicsPanel
         };
-        this._hierarchyEl.append(tabs, filter, tree, cameraPanel, assetPanel, passPanel, perfPanel, targetPanel, texturePanel, meshPanel, materialPanel, scriptPanel, memoryPanel, shaderPanel, physicsPanel);
+        this._hierarchyEl.append(tabs, filter, tree, cameraPanel, layerPanel, assetPanel, passPanel, perfPanel, targetPanel, texturePanel, meshPanel, materialPanel, scriptPanel, memoryPanel, shaderPanel, physicsPanel);
+        for (const [id, tab] of this._treemapTabs) this._addTreemapTab(id, tab);
 
         const splitter = el('div', 'pci-splitter');
         const properties = el('div', 'pci-properties');
@@ -2310,6 +2423,10 @@ class Inspector {
         }, target => this._selectAny(target));
         this._cameraList = new ListView(cameraList, (camera, key) => {
             if (this._tab === 'cameras') this._properties.setSubject(camera, this._cameraModel, key);
+            this._updateStatus();
+        }, target => this._selectAny(target));
+        this._layerList = new ListView(layerList, (layer, key) => {
+            if (this._tab === 'layers') this._properties.setSubject(layer, this._layerModel, key);
             this._updateStatus();
         }, target => this._selectAny(target));
         this._scriptList = new ListView(scriptList, (cls, key) => {
@@ -2491,7 +2608,8 @@ class Inspector {
                 physicsDraw: this._physicsDraw,
                 physicsDrawOptions: this._physicsDrawOptions,
                 hiddenBodies,
-                tab: this._tab,
+                // treemap tabs do not outlive the page, so the tab their snapshots came from is kept
+                tab: this._treemapTabs.get(this._tab)?.source ?? this._tab,
                 width: this._width,
                 gpuTimings: this._gpuToggle.checked,
                 perfInspector: this._perfInspectorToggle.checked,
@@ -3095,6 +3213,116 @@ class Inspector {
     }
 
     /**
+     * Builds the snapshots section of a tab, over the snapshots the tab already has.
+     *
+     * @param {string} tab - The tab.
+     * @param {string} title - Its name.
+     * @param {() => SnapshotContent} measure - Measures what the tab shows, now.
+     * @returns {HTMLElement} The section.
+     * @private
+     */
+    _snapshotSection(tab, title, measure) {
+        let list = this._snapshots.get(tab);
+        if (!list) {
+            list = createSnapshotList();
+            this._snapshots.set(tab, list);
+        }
+        const panel = new SnapshotPanel(list, title, measure, data => this._showTreemap(tab, data));
+        this._snapshotPanels[tab] = panel;
+        return panel.el;
+    }
+
+    /**
+     * Shows a treemap of snapshots in a tab of its own, added at the end of the tab bar, or switches
+     * to the tab already showing them. Several can be open at once.
+     *
+     * @param {string} source - The tab the snapshots were captured on.
+     * @param {TreemapData} data - The snapshots.
+     * @returns {string} The id of the treemap's tab.
+     * @private
+     */
+    _showTreemap(source, data) {
+        const key = `${source}:${data.from?.number ?? ''}:${data.to.number}`;
+        for (const [id, tab] of this._treemapTabs) {
+            if (tab.key === key) {
+                this._setTab(/** @type {any} */ (id));
+                return id;
+            }
+        }
+        const id = `treemap${this._nextTreemap++}`;
+        const tab = { source, key, data, view: null };
+        this._treemapTabs.set(id, tab);
+        this._addTreemapTab(id, tab);
+        this._setTab(/** @type {any} */ (id));
+        return id;
+    }
+
+    /**
+     * Builds the button and the panel of a treemap tab. The button's cross closes the tab, as does
+     * a middle click on it.
+     *
+     * @param {string} id - The tab's id.
+     * @param {{ data: TreemapData, view: TreemapView|null }} tab - The tab.
+     * @private
+     */
+    _addTreemapTab(id, tab) {
+        // a box shows what it measured in the tab listing it; when that tab no longer lists it,
+        // the treemap stays, to say so
+        const view = new TreemapView(tab.data, {
+            label: (target) => {
+                const where = this._tabOf(target);
+                return where ? `the ${this._tabButtons[where].textContent} tab` : null;
+            },
+            open: (target) => {
+                if (this._selectAny(target)) return true;
+                this._setTab(/** @type {any} */ (id));
+                return false;
+            }
+        });
+        tab.view = view;
+        view.el.style.display = 'none';
+        this._hierarchyEl.appendChild(view.el);
+        this._panels[id] = view.el;
+
+        const button = el('button', 'pci-tab pci-tab-closable', view.title);
+        setTip(button, `A treemap of ${tab.data.from ? 'two snapshots' : 'a snapshot'} of the ${tab.data.tab} tab. A middle click closes it`);
+        const close = el('span', 'pci-tab-close', '×');
+        setTip(close, 'Close this tab');
+        close.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._closeTreemap(id);
+        });
+        button.appendChild(close);
+        button.addEventListener('click', () => this._setTab(/** @type {any} */ (id)));
+        // a middle press would start the browser's scrolling
+        button.addEventListener('mousedown', (e) => {
+            if (e.button === 1) e.preventDefault();
+        });
+        button.addEventListener('auxclick', (e) => {
+            if (e.button === 1) this._closeTreemap(id);
+        });
+        this._tabsEl.appendChild(button);
+        this._tabButtons[id] = button;
+    }
+
+    /**
+     * Closes a treemap tab, going back to the tab its snapshots came from when it was shown.
+     *
+     * @param {string} id - The tab's id.
+     * @private
+     */
+    _closeTreemap(id) {
+        const tab = this._treemapTabs.get(id);
+        if (!tab) return;
+        this._treemapTabs.delete(id);
+        tab.view?.el.remove();
+        this._tabButtons[id]?.remove();
+        delete this._tabButtons[id];
+        delete this._panels[id];
+        if (this._tab === id) this._setTab(/** @type {any} */ (tab.source));
+    }
+
+    /**
      * @param {HTMLElement} parent - The bar to add the toggle to.
      * @param {string} label - The label.
      * @param {string} title - The tooltip.
@@ -3253,15 +3481,18 @@ class Inspector {
     /**
      * Switches the list tab and points the property view at that tab's selection.
      *
-     * @param {'hierarchy'|'cameras'|'assets'|'passes'|'perf'|'targets'|'textures'|'meshes'|'materials'|'scripts'|'memory'|'shaders'|'physics'} tab - The tab.
+     * @param {'hierarchy'|'cameras'|'layers'|'assets'|'passes'|'perf'|'targets'|'textures'|'meshes'|'materials'|'scripts'|'memory'|'shaders'|'physics'|`treemap${number}`} tab - The tab.
      * @private
      */
     _setTab(tab) {
         this._tab = tab;
         this._menu?.hide();
+        const treemap = this._treemapTabs.get(tab);
         this._filterBy.style.display = tab === 'hierarchy' ? '' : 'none';
-        // the Performance tab has no list to filter
-        this._filterEl.style.display = tab === 'perf' ? 'none' : '';
+        // the Performance and treemap tabs have no list to filter
+        this._filterEl.style.display = tab === 'perf' || treemap ? 'none' : '';
+        // a treemap has the whole height, the properties put away while it shows
+        this._bodyEl.classList.toggle('pci-full', !!treemap);
         this._hierarchyEl.classList.toggle('pci-tall', tab === 'perf');
         if (tab === 'perf') this._perfCharts.invalidate();
         this._updateFilterHint();
@@ -3271,6 +3502,8 @@ class Inspector {
         for (const [id, panel] of Object.entries(this._panels)) {
             panel.style.display = id === tab ? '' : 'none';
         }
+        // drawn once shown, when it has a size
+        treemap?.view?.render();
         // measured with the tab's panel shown
         if (tab === 'perf') this._fitTop();
         this._refreshLists(false);
@@ -3291,6 +3524,14 @@ class Inspector {
      */
     _refreshLists(capture) {
         const device = this._app.graphicsDevice;
+
+        const treemap = this._treemapTabs.get(this._tab);
+        if (treemap) {
+            // a treemap holds still: it is drawn again only when its tab changes size
+            treemap.view?.fit();
+            this._updateStatus();
+            return;
+        }
 
         if (this._tab === 'hierarchy') {
             this._hierarchy.refresh();
@@ -3341,6 +3582,13 @@ class Inspector {
             const camera = this._cameraList.selected;
             if (camera !== this._properties.subject) {
                 this._properties.setSubject(camera, this._cameraModel, this._cameraList.selectedKey);
+            }
+        } else if (this._tab === 'layers') {
+            this._pruneHiddenLayers();
+            this._layerList.setRows(layerRows(this._app, layer => this._hiddenLayers.has(layer)));
+            const layer = this._layerList.selected;
+            if (layer !== this._properties.subject) {
+                this._properties.setSubject(layer, this._layerModel, this._layerList.selectedKey);
             }
         } else if (this._tab === 'scripts') {
             this._scriptList.setRows(scriptListRows(surveyScripts(this._app)));
@@ -3412,6 +3660,7 @@ class Inspector {
         this._materialList.filter = names;
         this._scriptList.filter = names;
         this._cameraList.filter = names;
+        this._layerList.filter = names;
         this._bodyList.filter = names;
         this._refreshLists(false);
         // the instances listed under a forward pass narrow with the filter too
@@ -3432,6 +3681,7 @@ class Inspector {
             materials: this._materialList,
             scripts: this._scriptList,
             cameras: this._cameraList,
+            layers: this._layerList,
             memory: this._bufferList,
             assets: this._assetList,
             physics: this._bodyList
@@ -3726,6 +3976,7 @@ class Inspector {
         if (obj instanceof Shader) return buildShaderModel(obj);
         if (obj instanceof Asset) return buildAssetModel(obj, ctx);
         if (isScriptClass(obj)) return buildScriptModel(/** @type {Function} */ (obj), ctx);
+        if (obj instanceof Layer) return this._layerModel(obj);
         if (obj instanceof Material) return buildMaterialModel(obj, ctx);
         if (obj instanceof Mesh) return buildMeshModel(obj, ctx);
         if (bufferKind(obj)) return buildBufferModel(obj, ctx);
@@ -3749,44 +4000,44 @@ class Inspector {
     }
 
     /**
+     * @param {*} target - An object.
+     * @returns {'hierarchy'|'targets'|'passes'|'textures'|'shaders'|'assets'|'scripts'|'layers'|'materials'|'meshes'|'memory'|null}
+     * The tab that lists objects of its kind, or null when none does.
+     * @private
+     */
+    _tabOf(target) {
+        if (target instanceof GraphNode) return 'hierarchy';
+        if (target instanceof RenderTarget) return 'targets';
+        if (target instanceof FramePass) return 'passes';
+        if (target instanceof Texture) return 'textures';
+        if (target instanceof Shader) return 'shaders';
+        if (target instanceof Asset) return 'assets';
+        if (isScriptClass(target)) return 'scripts';
+        if (target instanceof Layer) return 'layers';
+        if (target instanceof Material) return 'materials';
+        if (target instanceof Mesh) return 'meshes';
+        if (bufferKind(target)) return 'memory';
+        return null;
+    }
+
+    /**
      * Reveals a linked object in the tab that lists it: nodes in the hierarchy, passes in the frame
      * graph, render targets in their list.
      *
      * @param {*} target - The object.
+     * @returns {boolean} Whether the tab lists it, as one listing what is on the device does not
+     * once the object is destroyed.
      * @private
      */
     _selectAny(target) {
-        if (target instanceof GraphNode) {
-            this._setTab('hierarchy');
+        const tab = this._tabOf(target);
+        if (!tab) return false;
+        this._setTab(tab);
+        if (tab === 'hierarchy') {
             this._hierarchy.select(target);
-        } else if (target instanceof RenderTarget) {
-            this._setTab('targets');
-            this._targetList.selectItem(target);
-        } else if (target instanceof FramePass) {
-            this._setTab('passes');
-            this._passList.selectItem(target);
-        } else if (target instanceof Texture) {
-            this._setTab('textures');
-            this._textureList.selectItem(target);
-        } else if (target instanceof Shader) {
-            this._setTab('shaders');
-            this._shaderList.selectItem(target);
-        } else if (target instanceof Asset) {
-            this._setTab('assets');
-            this._assetList.selectItem(target);
-        } else if (isScriptClass(target)) {
-            this._setTab('scripts');
-            this._scriptList.selectItem(target);
-        } else if (target instanceof Material) {
-            this._setTab('materials');
-            this._materialList.selectItem(target);
-        } else if (target instanceof Mesh) {
-            this._setTab('meshes');
-            this._meshList.selectItem(target);
-        } else if (bufferKind(target)) {
-            this._setTab('memory');
-            this._bufferList.selectItem(target);
+            return true;
         }
+        return this._tabLists()[tab].selectItem(target);
     }
 
     /**
@@ -3925,7 +4176,10 @@ class Inspector {
         let counts = '';
         let selected = '';
 
-        switch (this._tab) {
+        switch (this._treemapTabs.has(this._tab) ? 'treemap' : this._tab) {
+            case 'treemap':
+                counts = this._treemapTabs.get(this._tab).data.measure;
+                break;
             case 'passes': {
                 const gpu = this._frame?.frameTime;
                 // WebGL times the frame with a single query; only WebGPU timestamps each pass
@@ -3988,6 +4242,15 @@ class Inspector {
                 const screen = cameras.filter(isScreenCamera).length;
                 counts = `${cameras.length} cameras · ${screen} drawing to the screen`;
                 selected = this._cameraList.selected?.entity.name ?? '';
+                break;
+            }
+            case 'layers': {
+                const subLayers = collectSubLayers(this._app.scene?.layers);
+                const layers = new Set(subLayers.map(sub => sub.layer));
+                const rendering = subLayers.filter(sub => sub.enabled && sub.layer.cameras.length > 0).length;
+                counts = `${layers.size} layers · ${subLayers.length} in the composition · ${rendering} rendering`;
+                if (this._hiddenLayers.size) counts += ` · ${this._hiddenLayers.size} hidden`;
+                selected = this._layerList.selected?.name ?? '';
                 break;
             }
             case 'scripts': {
@@ -4255,7 +4518,64 @@ class Inspector {
         this._stopFly();
         this._setTransformMode(null);
         this._resetRenderOverrides();
+        this._showHiddenLayers();
         this._modeEl.textContent = '';
+    }
+
+    /**
+     * Hides a layer from the view by turning it off, or turns a layer hidden here back on. Only a
+     * layer the app has on can be hidden, so showing it again restores what the app had.
+     *
+     * @param {Layer} layer - The layer.
+     * @param {boolean} hidden - Whether to hide it.
+     * @private
+     */
+    _hideLayer(layer, hidden) {
+        if (hidden) {
+            if (!layer.enabled || this._hiddenLayers.has(layer)) return;
+            this._hiddenLayers.add(layer);
+            layer.enabled = false;
+        } else {
+            if (!this._hiddenLayers.delete(layer)) return;
+            layer.enabled = true;
+        }
+        this._afterLayersChanged();
+    }
+
+    /**
+     * Turns every layer hidden here back on.
+     *
+     * @private
+     */
+    _showHiddenLayers() {
+        if (this._hiddenLayers.size === 0) return;
+        for (const layer of this._hiddenLayers) layer.enabled = true;
+        this._hiddenLayers.clear();
+        this._afterLayersChanged();
+    }
+
+    /**
+     * Forgets the hidden layers the app has turned back on itself, or taken out of the composition,
+     * so the panel never turns on a layer it no longer hides.
+     *
+     * @private
+     */
+    _pruneHiddenLayers() {
+        const composition = this._app.scene?.layers;
+        for (const layer of this._hiddenLayers) {
+            if (layer.enabled || !composition?.layerList.includes(layer)) this._hiddenLayers.delete(layer);
+        }
+        if (this._showLayersBtn) this._showLayersBtn.disabled = this._hiddenLayers.size === 0;
+    }
+
+    /**
+     * @private
+     */
+    _afterLayersChanged() {
+        if (this._showLayersBtn) this._showLayersBtn.disabled = this._hiddenLayers.size === 0;
+        this._refreshLists(false);
+        this._properties.refresh();
+        this._updateStatus();
     }
 
     /**

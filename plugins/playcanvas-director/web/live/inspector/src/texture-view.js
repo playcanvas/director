@@ -183,4 +183,4 @@ function buildTextureModel(texture, ctx) {
     return sections;
 }
 
-export { buildTextureModel, collectTextures, textureRows };
+export { attachmentTargets, buildTextureModel, collectTextures, shapeText, textureRows };

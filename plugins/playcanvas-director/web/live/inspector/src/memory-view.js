@@ -4,10 +4,10 @@ import {
 
 import { describeValue, isUniformBuffer } from './describe.js';
 import { collectMeshInstances } from './instance-survey.js';
-import { formatBytes, makeSection, makeUsageSection, push, read, reflectRows } from './model.js';
+import { formatBytes, formatName, makeSection, makeUsageSection, push, read, reflectRows } from './model.js';
 import { vertexFormatValue } from './node-model.js';
 import { formatUniformBuffer } from './shader-view.js';
-import { collectTextures } from './texture-view.js';
+import { attachmentTargets, collectTextures, shapeText } from './texture-view.js';
 
 /** @import { AppBase } from 'playcanvas' */
 /** @import { UniformBuffer } from 'playcanvas' */
@@ -18,6 +18,8 @@ import { collectTextures } from './texture-view.js';
 /** @import { Described } from './describe.js' */
 /** @import { ListRow } from './list-view.js' */
 /** @import { PropertySection } from './model.js' */
+/** @import { SnapshotContent } from './snapshot-view.js' */
+/** @import { SnapshotItem } from './treemap-view.js' */
 
 /**
  * @typedef {VertexBuffer|IndexBuffer|UniformBuffer|StorageBuffer} Buffer
@@ -437,6 +439,60 @@ function memoryRows(device, owners) {
 }
 
 /**
+ * What the Memory tab measures in a snapshot: every texture and buffer on the device, a group per
+ * kind. Textures are split by whether they are attached to a render target, and each buffer is
+ * named after what uses it, as in the list. The per-draw uniform pool counts as one.
+ *
+ * @param {GraphicsDevice} device - The device.
+ * @param {Map<Buffer, BufferOwner[]>} owners - The owners of each buffer.
+ * @returns {SnapshotContent} The textures and buffers measured.
+ */
+function memorySnapshot(device, owners) {
+    /** @type {SnapshotItem[]} */
+    const items = [];
+    const attached = attachmentTargets(device);
+    for (const texture of collectTextures(device)) {
+        items.push({
+            key: `texture${texture.id}`,
+            target: new WeakRef(texture),
+            group: ['Textures', attached.has(texture) ? 'render target attachments' : 'other textures'],
+            name: texture.name || '(unnamed)',
+            size: texture.gpuSize,
+            info: `${shapeText(texture)} ${formatName(texture.format)}${texture.mipmaps ? `, ${texture.numLevels} mip levels` : ''}`
+        });
+    }
+    const titles = Object.fromEntries(BUFFER_GROUPS);
+    let persistent = 0;
+    for (const buffer of collectBuffers(device)) {
+        const kind = bufferKind(buffer);
+        const users = owners.get(buffer);
+        const bytes = bufferBytes(buffer);
+        if (kind === 'uniform') persistent += bytes;
+        const content = contentText(buffer);
+        items.push({
+            key: `buffer${idOf(buffer)}`,
+            target: new WeakRef(buffer),
+            group: [titles[kind]],
+            name: bufferName(users),
+            size: bytes,
+            info: [content, users ? `${users[0].role} of ${users[0].label}${users.length > 1 ? `, ${users.length} users` : ''}` : 'owner not found'].filter(Boolean).join(' · ')
+        });
+    }
+    const pool = /** @type {any} */ (device).dynamicBuffers;
+    if (pool?.bufferCount) {
+        const vram = /** @type {any} */ (device)._vram ?? {};
+        items.push({
+            key: 'uniform-pool',
+            group: [titles.uniform],
+            name: 'per-draw uniform pool',
+            size: Math.max(0, (vram.ub ?? 0) - persistent),
+            info: `${plural(pool.bufferCount, 'buffer')} the uniforms set for each draw are written into, every frame`
+        });
+    }
+    return { measure: 'GPU memory of the textures and buffers on the device', items, note: 'The device caches are counted, not measured, and are left out.' };
+}
+
+/**
  * Everything the property view shows for a buffer: its size and layout, what it was found to
  * belong to (linked), and every other public property.
  *
@@ -498,5 +554,5 @@ function ownersSection(buffer, app) {
 }
 
 export {
-    bufferKind, bufferOwners, buildBufferModel, collectBuffers, idOf, KIND_NAMES, memoryRows, nodeLabel, videoMemory
+    bufferKind, bufferOwners, buildBufferModel, collectBuffers, idOf, KIND_NAMES, memoryRows, memorySnapshot, nodeLabel, videoMemory
 };

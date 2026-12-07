@@ -1,5 +1,6 @@
 import { Mesh, VertexBuffer } from 'playcanvas';
 
+import { containerParts } from './asset-view.js';
 import { describeValue } from './describe.js';
 import { collectMeshInstances } from './instance-survey.js';
 import { nodeLabel } from './memory-view.js';
@@ -8,10 +9,13 @@ import { meshInstanceRows, meshRows } from './node-model.js';
 
 /** @import { AppBase } from 'playcanvas' */
 /** @import { Asset } from 'playcanvas' */
+/** @import { AssetRegistry } from 'playcanvas' */
 /** @import { GraphNode } from 'playcanvas' */
 /** @import { MeshInstance } from 'playcanvas' */
 /** @import { ListRow } from './list-view.js' */
 /** @import { PropertySection } from './model.js' */
+/** @import { SnapshotContent } from './snapshot-view.js' */
+/** @import { SnapshotItem } from './treemap-view.js' */
 
 /**
  * Something a mesh was found to be used by.
@@ -182,6 +186,51 @@ function meshListRows(survey) {
 }
 
 /**
+ * @param {string} role - How a mesh was found, such as 'render component' or 'drawn on "World"'.
+ * @returns {string} The group a snapshot draws such meshes in.
+ */
+function roleGroup(role) {
+    const layer = /^drawn on (.*)$/.exec(role);
+    if (layer) return `Layer ${layer[1]}`;
+    return `${role[0].toUpperCase()}${role.slice(1)}${role.endsWith('lines') ? '' : 's'}`;
+}
+
+/**
+ * What the Meshes tab measures in a snapshot: the vertex and index buffers of every mesh found, a
+ * group per asset holding the meshes, and for meshes of no asset, a group per way they were found.
+ * A model file loads as a container with a render asset per mesh, so meshes are grouped by the
+ * container's file rather than by those.
+ *
+ * @param {MeshSurvey} survey - The meshes found.
+ * @param {AssetRegistry|null} registry - The registry, to find the containers.
+ * @returns {SnapshotContent} The meshes measured.
+ */
+function meshSnapshot(survey, registry) {
+    const { parentOf } = containerParts(registry);
+    /** @type {SnapshotItem[]} */
+    const items = [];
+    for (const [mesh, users] of survey.users) {
+        const holder = users.find(user => user.role === 'render asset' || user.role === 'model asset');
+        const asset = /** @type {Asset|undefined} */ (holder?.target);
+        const file = asset ? (parentOf.get(asset) ?? asset) : null;
+        const size = meshBytes(mesh);
+        const vertices = mesh.vertexBuffer?.numBytes ?? 0;
+        const instances = instanceCount(users);
+        items.push({
+            key: `mesh${mesh.id}`,
+            target: new WeakRef(mesh),
+            group: [file ? `Asset "${file.name}"` : users[0] ? roleGroup(users[0].role) : 'Other'],
+            name: meshName(mesh, users),
+            size,
+            info: `Mesh #${mesh.id} · ${geometryText(mesh)} · vertices ${formatBytes(vertices)}, indices ${formatBytes(size - vertices)} · ` +
+                `${instances} instance${instances === 1 ? '' : 's'}`
+        });
+    }
+    const note = survey.unaccounted ? `${survey.unaccounted} vertex buffer${survey.unaccounted === 1 ? '' : 's'} of no mesh found ${survey.unaccounted === 1 ? 'is' : 'are'} left out; the Memory tab counts them.` : '';
+    return { measure: 'Bytes of the vertex and index buffers of each mesh', items, note };
+}
+
+/**
  * The line above the list: how many meshes were found, and whether any vertex buffer on the device
  * belongs to none of them.
  *
@@ -233,4 +282,4 @@ function buildMeshModel(mesh, ctx) {
     return [general, usage];
 }
 
-export { buildMeshModel, meshBytes, meshListRows, meshNote, surveyMeshes };
+export { buildMeshModel, meshBytes, meshListRows, meshNote, meshSnapshot, surveyMeshes };

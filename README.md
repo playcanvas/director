@@ -64,7 +64,7 @@ The [plugin reference](plugins/playcanvas-director/README.md) has every key, set
 
 | Skill or tool                                                                                | Purpose                                        | Tokens |
 | -------------------------------------------------------------------------------------------- | ---------------------------------------------- | -----: |
-| [`director-design`](plugins/playcanvas-director/skills/director-design/SKILL.md)             | Scaffold, run, attach, fold edits into source  | ~2,600 |
+| [`director-design`](plugins/playcanvas-director/skills/director-design/SKILL.md)             | Scaffold, run, attach, fold edits into source  | ~2,650 |
 | [`director-capabilities`](plugins/playcanvas-director/skills/director-capabilities/SKILL.md) | The `window.agent` runtime of published pages  | ~1,750 |
 | `Director`                                                                                   | Attach to an app, publish pages, manage stages | ~5,250 |
 | `DirectorComments`                                                                           | Read, reply to and resolve comments            | ~1,300 |

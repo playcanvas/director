@@ -10,6 +10,8 @@ import { backlink, formatBytes, makeSection, makeUsageSection, push, read, refle
 /** @import { Described } from './describe.js' */
 /** @import { ListRow } from './list-view.js' */
 /** @import { PropertySection } from './model.js' */
+/** @import { SnapshotContent } from './snapshot-view.js' */
+/** @import { SnapshotItem } from './treemap-view.js' */
 
 // asset properties the model shows explicitly, or that are plumbing
 const SKIP_ASSET = [
@@ -285,6 +287,67 @@ function assetRows(registry, sort) {
 }
 
 /**
+ * The sizes of the files the page downloaded, as the browser timed them, by address with and
+ * without its query. The browser keeps a limited number of these records, and records no size for
+ * a file from another origin unless that server allows it.
+ *
+ * @returns {Map<string, number>} The bytes of each file.
+ */
+function downloadSizes() {
+    /** @type {Map<string, number>} */
+    const sizes = new Map();
+    for (const entry of /** @type {any[]} */ (globalThis.performance?.getEntriesByType?.('resource') ?? [])) {
+        const bytes = entry.decodedBodySize || entry.encodedBodySize || entry.transferSize || 0;
+        if (!bytes) continue;
+        sizes.set(entry.name, bytes);
+        sizes.set(entry.name.split('?')[0], bytes);
+    }
+    return sizes;
+}
+
+/**
+ * What the Assets tab measures in a snapshot: the file of every asset whose size is known, by type.
+ * A descriptor from a project manifest gives the size; for a file loaded from a plain url, it is
+ * the size the browser timed downloading. The sub-assets of a container are part of its file.
+ *
+ * @param {AssetRegistry|null} registry - The registry.
+ * @returns {SnapshotContent} The files measured.
+ */
+function assetSnapshot(registry) {
+    const { parentOf } = containerParts(registry);
+    const downloads = downloadSizes();
+    /** @type {SnapshotItem[]} */
+    const items = [];
+    let unknown = 0;
+    for (const asset of registry?.list() ?? []) {
+        if (parentOf.has(asset)) continue;
+        const url = asset.file?.url ? asset.getFileUrl() : null;
+        let size = asset.file?.size ?? 0;
+        let measured = '';
+        if (!size && url) {
+            const address = new URL(url, document.baseURI).href;
+            size = downloads.get(address) ?? downloads.get(address.split('?')[0]) ?? 0;
+            measured = ' · size of the download';
+        }
+        if (!size) {
+            // an asset made in memory has no file to measure
+            if (url) unknown++;
+            continue;
+        }
+        items.push({
+            key: `asset${asset.id}`,
+            target: new WeakRef(asset),
+            group: [asset.type],
+            name: asset.name || '(unnamed)',
+            size,
+            info: `#${asset.id} · ${stateName(asset)}${measured}${url ? ` · ${url}` : ''}`
+        });
+    }
+    const note = unknown ? `${unknown} asset file${unknown === 1 ? ' is' : 's are'} left out: the project gives no size and the browser recorded none.` : '';
+    return { measure: 'File sizes of the assets', items, note };
+}
+
+/**
  * Everything the property view shows for an asset: where it came from, the resources it loaded
  * into (linked), the components using it (linked), and every other public property.
  *
@@ -372,6 +435,6 @@ function usersSection(asset, app) {
 }
 
 export {
-    ASSET_SORTS, assetRows, assetUsers, buildAssetModel, collectAssets, containerParts, describeAssetValue, pushAssetRows,
-    resourceAssets, stateName
+    ASSET_SORTS, assetRows, assetSnapshot, assetUsers, buildAssetModel, collectAssets, containerParts, describeAssetValue,
+    pushAssetRows, resourceAssets, stateName
 };

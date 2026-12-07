@@ -799,6 +799,35 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
         await page.close();
     });
 
+    test('the inspector’s Layers tab hides a layer from the view, and turns it back on when the panel closes', async () => {
+        const s = await attach(`http://localhost:${servers.vite}/?layers`);
+        const page = await b.open(`${frameOrigin(s.id)}/?layers`, { width: 1400, height: 800 });
+        await page.until(ready);
+        await openInspector(page);
+        const panel = "document.querySelector('.pc-inspector')?.shadowRoot";
+        const tab = `[...${panel}.querySelectorAll('.pci-tab')].find((t) => t.textContent === 'Layers')`;
+        await page.until(`!!${tab}`);
+        await page.evaluate(`${tab}.click()`);
+
+        // the composition is listed in render order, director's own layers with the app's
+        const row = `[...${panel}.querySelectorAll('.pci-lrow')].find((r) => r.querySelector('.pci-cell-name')?.textContent === 'World')`;
+        await page.until(`!!${row}`);
+        await page.evaluate(`${row}.click()`);
+        const hide = (text: string) =>
+            `[...${panel}.querySelectorAll('.pci-properties .pci-action')].find((b) => b.textContent === ${JSON.stringify(text)})`;
+        await page.until(`!!${hide('Hide')}`);
+
+        // hiding only turns the layer off; the app's composition is otherwise untouched
+        const world = "app.scene.layers.getLayerByName('World')";
+        await page.evaluate(`${hide('Hide')}.click()`);
+        await page.until(`!${world}.enabled && !!${hide('Show')}`);
+
+        // closing the panel shows the layer again, as the inspector leaves no override behind
+        await page.evaluate("document.dispatchEvent(new CustomEvent('agent:inspector-toggle'))");
+        await page.until(`${world}.enabled`);
+        await page.close();
+    });
+
     test('in the viewer the tools sit in a strip above the app, off its canvas', async () => {
         const s = await attach(`http://localhost:${servers.vite}/?strip`);
         const { docIdOf } = await import(

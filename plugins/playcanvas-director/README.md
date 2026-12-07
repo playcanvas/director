@@ -71,7 +71,10 @@ reloads; it applies once when its entity appears, after which the app's own writ
 one comment listing them, and it writes them into the app's source; **Discard** puts the entities back and deletes
 the edits, undoably. The Inspector button in the header opens the PlayCanvas
 Inspector beside the tools as a read-only view of the app: the viewport controls are the toolbar's only, and the
-selection is shared (a click in the view or a row in the panel). The MiniStats button beside it shows the app's
+selection is shared (a click in the view or a row in the panel). Its Layers tab lists the layer composition in render
+order and can hide a layer from the view, an override of the view only that is undone when the panel closes; its
+Assets, Render targets, Meshes, Memory and Shaders tabs capture snapshots to open as treemaps, or compare two to find
+what grew. The MiniStats button beside it shows the app's
 frame, CPU and GPU timings, draw calls, memory and resource counts over its canvas, in the Inspector's look, at three
 sizes (compact, detailed, and with graphs), and stays on across reloads until toggled off.
 

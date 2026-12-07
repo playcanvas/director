@@ -11,6 +11,8 @@ import { attachmentsText, backlink, formatName, makeSection, passDisplayName, pu
 /** @import { FrameSnapshot } from './frame-graph-view.js' */
 /** @import { ListRow } from './list-view.js' */
 /** @import { PropertySection } from './model.js' */
+/** @import { SnapshotContent } from './snapshot-view.js' */
+/** @import { SnapshotItem } from './treemap-view.js' */
 
 // render target properties the model shows explicitly, or that are plumbing
 const SKIP_TARGET = [
@@ -114,6 +116,78 @@ function renderTargetRows(device, frame) {
 
         return { key: keyOf(rt), item: rt, name, dim: uses === 0, title: targetTitle(rt, device), cells };
     });
+}
+
+/**
+ * @param {number} format - A PIXELFORMAT_* constant.
+ * @returns {number} The bytes of one pixel, taken as 4 for a format the table gives none for.
+ */
+function pixelBytes(format) {
+    return pixelFormatInfo.get(format)?.size ?? 4;
+}
+
+/**
+ * What the Render targets tab measures in a snapshot: the GPU memory of every target's
+ * attachments, a group per target. A texture attached to several targets, such as a depth buffer
+ * shared by passes or a target per mip level, is counted once, under the first. Buffers the device
+ * keeps for a target without a texture to measure, such as the multisampled buffers it resolves
+ * from, an internal depth buffer and the swap chain, are estimated from their dimensions.
+ *
+ * @param {GraphicsDevice} device - The device.
+ * @returns {SnapshotContent} The attachments measured.
+ */
+function renderTargetSnapshot(device) {
+    /** @type {SnapshotItem[]} */
+    const items = [];
+    const counted = new Set();
+    const names = new Map();
+    let shared = 0;
+    const estimateOf = (rt, group, part, bytes, info) => {
+        if (bytes > 0) items.push({ key: `${keyOf(rt)}:${part}`, target: new WeakRef(rt), group: [group], name: part, size: bytes, info: `estimated: ${info}` });
+    };
+    const attachment = (rt, group, part, tex) => {
+        if (!tex) return;
+        if (counted.has(tex)) {
+            shared++;
+            return;
+        }
+        counted.add(tex);
+        items.push({ key: `texture${tex.id}`, target: new WeakRef(rt), group: [group], name: part, size: tex.gpuSize, info: textureLine(part, tex) });
+    };
+    for (const rt of collectRenderTargets(device)) {
+        let group = `${targetName(rt, device)} ${rt.width}×${rt.height}`;
+        // two targets alike in name and size are still drawn apart
+        const seen = (names.get(group) ?? 0) + 1;
+        names.set(group, seen);
+        if (seen > 1) group = `${group} (${seen})`;
+
+        const pixels = rt.width * rt.height;
+        const samples = Math.max(1, rt.samples ?? 1);
+        const estimate = (part, bytes, info) => estimateOf(rt, group, part, bytes, info);
+        const texture = (part, tex) => attachment(rt, group, part, tex);
+
+        if (rt === device.backBuffer) {
+            const bytes = pixels * pixelBytes(device.backBufferFormat);
+            estimate('color', bytes, `the swap chain, ${formatName(device.backBufferFormat)}`);
+            if (samples > 1) estimate('color multisampled', bytes * samples, `${samples} samples resolved into the swap chain`);
+        }
+        const count = rt.colorBufferCount ?? 0;
+        for (let i = 0; i < count; i++) {
+            const color = rt.getColorBuffer(i);
+            const part = count > 1 ? `color[${i}]` : 'color';
+            texture(part, color);
+            if (color && samples > 1) estimate(`${part} multisampled`, pixels * pixelBytes(color.format) * samples, `${samples} samples resolved into the texture`);
+        }
+        const depth = rt.depthBuffer;
+        if (depth) {
+            texture('depth', depth);
+            if (samples > 1 && (depth.samples ?? 1) <= 1) estimate('depth multisampled', pixels * pixelBytes(depth.format) * samples, `${samples} samples`);
+        } else if (rt.depth) {
+            estimate('depth', pixels * 4 * samples, `an internal depth${rt.stencil ? ' and stencil' : ''} buffer, 4 bytes a sample`);
+        }
+    }
+    const note = shared ? `${shared} attachment${shared === 1 ? ' shared with an earlier target is' : 's shared with earlier targets are'} counted there.` : '';
+    return { measure: 'GPU memory of the render target attachments; multisampled buffers, internal depth buffers and the swap chain are estimated', items, note };
 }
 
 /**
@@ -288,4 +362,4 @@ function formatChannels(format) {
     return [...'rgba'].filter(letter => letters.includes(letter)).join('');
 }
 
-export { buildRenderTargetModel, formatChannels, isDepthFormat, previewAttachments, previewSupport, renderTargetRows, storedBottomUp };
+export { buildRenderTargetModel, formatChannels, isDepthFormat, previewAttachments, previewSupport, renderTargetRows, renderTargetSnapshot, storedBottomUp };

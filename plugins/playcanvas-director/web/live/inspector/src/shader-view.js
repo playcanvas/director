@@ -12,6 +12,8 @@ import { makeSection, push, reflectRows } from './model.js';
 /** @import { Described } from './describe.js' */
 /** @import { ListRow } from './list-view.js' */
 /** @import { PropertySection } from './model.js' */
+/** @import { SnapshotContent } from './snapshot-view.js' */
+/** @import { SnapshotItem } from './treemap-view.js' */
 
 // shader properties the model shows explicitly, plus plumbing and the source strings themselves
 const SKIP_SHADER = [
@@ -241,6 +243,35 @@ function shaderRows(device) {
 }
 
 /**
+ * What the Shaders tab measures in a snapshot: the length of every shader's source, as the
+ * preprocessor left it, in a group per family. The engine names the variants it generates after
+ * their generator, then their pass, such as 'standard-forward-proc', so the family is the name up
+ * to its first dash; and the treemap shows how many variants each family made, as well as their
+ * size.
+ *
+ * @param {GraphicsDevice} device - The device.
+ * @returns {SnapshotContent} The shaders measured.
+ */
+function shaderSnapshot(device) {
+    /** @type {SnapshotItem[]} */
+    const items = collectShaders(device).map((shader) => {
+        const definition = shader.definition;
+        const stages = [['vertex', definition.vshader], ['fragment', definition.fshader], ['compute', definition.cshader]]
+        .filter(([, source]) => typeof source === 'string' && source !== '');
+        const name = shader.name || '(unnamed)';
+        return {
+            key: `shader${shader.id}`,
+            target: new WeakRef(shader),
+            group: [name.split('-')[0] || name],
+            name: `${name} #${shader.id}`,
+            size: stages.reduce((sum, [, source]) => sum + source.length, 0),
+            info: `${languageName(shader)} · ${stateName(shader)} · ${stages.map(([stage, source]) => `${stage} ${sourceLines(source)}`).join(', ')}`
+        };
+    });
+    return { measure: 'Length of each shader\'s source, in characters', items };
+}
+
+/**
  * Everything the property view shows for a shader: identity and state, every kept version of its
  * sources, the bind group layouts it was processed against, its vertex attributes, and every
  * other public property.
@@ -284,4 +315,4 @@ function buildShaderModel(shader) {
     return sections;
 }
 
-export { buildShaderModel, collectShaders, formatBindGroup, formatUniformBuffer, shaderRows, stateName };
+export { buildShaderModel, collectShaders, formatBindGroup, formatUniformBuffer, shaderRows, shaderSnapshot, stateName };
