@@ -1,7 +1,7 @@
 // pure logic of the live scene tools; no engine or dom access, so node tests it directly
 
 export const EDITS = 'edits';
-export const MIN_ENGINE = [2, 23];
+export const MIN_ENGINE = [2, 24];
 export const MAX_SELECTION = 50;
 const EPS = 1e-4;
 
@@ -92,7 +92,7 @@ export const problem = (entry, pc) => {
         return 'Director found no PlayCanvas app on this page.';
     }
     if (version && !atLeast(version)) {
-        return `This app runs PlayCanvas ${version}; Director's tools need ${MIN_ENGINE.join('.')}.0 or newer. Upgrade the project's engine (npm i playcanvas@^2.23) and reload.`;
+        return `This app runs PlayCanvas ${version}; Director's tools need ${MIN_ENGINE.join('.')}.0 or newer. Upgrade the project's engine (npm i playcanvas@^${MIN_ENGINE.join('.')}) and reload.`;
     }
     if (!pc) {
         return `This app's engine is bundled into its code, so Director can't reach the parts of it the tools need. Add this line right after the app is created, with \`import * as pc from 'playcanvas'\`:\n${LINE}`;

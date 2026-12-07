@@ -118,6 +118,8 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
         return [s.x, s.y];
     })()`;
     // an app that keeps no global of its own (the starter) is reached through the hook's registry
+    // the engine's helper gizmos the tools draw with: icons, camera frustums, light shapes and selection bounds
+    const HELPER = (k: string) => `globalThis[Symbol.for('playcanvas.director')].tools.helpers.${k}`;
     const mounted =
         '(window.app ??= [...globalThis[Symbol.for("playcanvas.director")].apps.keys()][0]) && document.querySelector("canvas")?.dataset.directorTools === ""';
     const ready = `${mounted} && !!document.querySelector("director-tools")`;
@@ -546,7 +548,16 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
         const [cx, cy] = await settled(page, '/Camera');
         await page.click(cx, cy);
         await page.until(`${hudText('selection')} === '/Camera'`);
-        assert.equal(await page.evaluate("app.root.findByPath('DirectorIcons').enabled"), true);
+        // the app's light has an icon too
+        assert.equal(await page.evaluate(`${HELPER('icons')}.nodes.some((n) => n.name === 'Sun')`), true);
+
+        // selected, it shows its frustum (the engine's camera gizmo) in place of its icon
+        assert.equal(
+            await page.evaluate(
+                `${HELPER('cameras')}.enabled && ${HELPER('cameras')}.nodes[0] === app.root.findByPath('Camera') && !${HELPER('icons')}.nodes.includes(app.root.findByPath('Camera'))`
+            ),
+            true
+        );
 
         // moved with its gizmo, the camera keeps its edit, and F frames it though it has no mesh
         const camArrow = (await page.until(ARROW_X)) as number[];
@@ -596,7 +607,7 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
         await page.until(`heard.key === ${k + 1}`);
         assert.equal(await page.evaluate(ARROW_X), null, 'no gizmo while playing');
         assert.equal(await page.evaluate(gameAt), camMoved, 'playing, the game camera is where it was moved to');
-        await page.until("!app.root.findByPath('DirectorIcons').enabled");
+        await page.until(`!${HELPER('icons')}.enabled && !${HELPER('cameras')}.enabled`);
 
         // our hotkey pauses and plays, and the app never hears it
         const k2 = (await heard()).key;
@@ -709,36 +720,11 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
         await page.click(bx, by);
         await page.until(`${hudText('selection')} === '/Desk/Box'`);
 
-        // the lines drawn in one frame, as [from, to] pairs, and those depth tested (the bright ones)
-        const lines = () =>
-            page.evaluate<{ depth: boolean; segs: number[][][] }[]>(`new Promise((ok) => {
-                const out = [];
-                const draw = app.drawLines;
-                app.drawLines = function (p, c, depth = true, layer) {
-                    const segs = [];
-                    for (let i = 0; i < p.length; i += 2) segs.push([p[i], p[i + 1]].map((v) => [v.x, v.y, v.z]));
-                    out.push({ depth, segs });
-                    return draw.apply(this, arguments);
-                };
-                app.once('frameend', () => ((app.drawLines = draw), ok(out)));
-            })`);
-        const bounds = await page.evaluate<{ c: number[]; h: number[] }>(
-            "(() => { const b = app.root.findByPath('Desk/Box').render.meshInstances[0].aabb; return { c: [b.center.x, b.center.y, b.center.z], h: [b.halfExtents.x, b.halfExtents.y, b.halfExtents.z] }; })()"
-        );
-
-        // a bracket at each of the 8 corners: 3 arms along the edges, a third of the way in
-        const brackets = (drawn: { depth: boolean; segs: number[][][] }[]) =>
-            drawn
-                .filter((d) => d.depth)
-                .flatMap((d) => d.segs)
-                .filter(([a, z]) => {
-                    const corner = a.every((v, i) => Math.abs(Math.abs(v - bounds.c[i]) - bounds.h[i]) < 0.02);
-                    const arm = z.map((v, i) => Math.abs(v - a[i]) / bounds.h[i]);
-                    return (
-                        corner && arm.filter((v) => v < 1e-4).length === 2 && arm.some((v) => Math.abs(v - 0.3) < 0.02)
-                    );
-                });
-        assert.equal(brackets(await lines()).length, 24, 'corner brackets around the selection');
+        // the brackets are the engine's bounding box gizmo, on the selection, with no handles: the scale gizmo sizes
+        const box = "app.root.findByPath('Desk/Box')";
+        const bounds = `${HELPER('bounds')}.enabled && ${HELPER('bounds')}.nodes.length === 1 && ${HELPER('bounds')}.nodes[0] === ${box}`;
+        await page.until(bounds);
+        assert.equal(await page.evaluate(`${HELPER('bounds')}.handles`), false, 'no resize handles');
 
         // the outline is the engine's own, a pixel or so either side of the edge, as in the editor
         const row = (y: number) =>
@@ -748,7 +734,9 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
                 g.drawImage(c, 0, Math.round(${y} * c.height / c.clientHeight), c.width, 1, 0, 0, c.width, 1);
                 ok([...g.getImageData(0, 0, c.width, 1).data]);
             }))`);
-        await page.evaluate("app.scene.layers.getLayerByName('DirectorGizmo').enabled = false");
+        await page.evaluate(
+            "['DirectorGizmo', 'DirectorHelpers'].forEach((n) => (app.scene.layers.getLayerByName(n).enabled = false))"
+        );
         const lit = await row(by);
         await page.key('Escape', 'Escape', { windowsVirtualKeyCode: 27 });
         await page.until(`${hudText('selection')} === ''`);
@@ -760,7 +748,7 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
             }
         }
         assert.ok(edge > 0 && edge <= 6, `outline ${edge}px across both edges`);
-        assert.equal(brackets(await lines()).length, 0, 'no brackets with nothing selected');
+        await page.until(`!${HELPER('bounds')}.enabled`);
         await page.close();
     });
 
@@ -1260,7 +1248,7 @@ describe('scene tools on live apps', { skip: !chrome && 'no Chrome' }, () => {
     test('a bundled app without the line, and a 2.22 app, say what is missing', async () => {
         for (const [url, re] of [
             [`http://localhost:${servers.bundle}/?noline`, /bundled into its code.*register\(app/s],
-            [`http://localhost:${servers.static}/old.html`, /PlayCanvas 2\.22\.5.*2\.23\.0 or newer/s]
+            [`http://localhost:${servers.static}/old.html`, /PlayCanvas 2\.22\.5.*2\.24\.0 or newer/s]
         ] as const) {
             const s = await attach(url);
             const viewer = await b.open(s.url);

@@ -1,32 +1,24 @@
 // the scene tools on a live app: a hud, selection, gizmos, comments with captures and pins, undo, and edits kept in
 // the stage db by entity path. the engine is the app's own, read through the bridge
 import {
-    ADDRESS_CLAMP_TO_EDGE,
-    BLEND_NORMAL,
     BoundingBox,
+    BoundingBoxGizmo,
+    CameraGizmo,
     Color,
-    CULLFACE_NONE,
     Entity,
     Gizmo,
     GraphNode,
+    Grid,
+    IconGizmo,
     Layer,
     LAYERID_DEPTH,
     LAYERID_SKYBOX,
-    Mat4,
-    Mesh,
-    MeshInstance,
+    LightGizmo,
     OutlineRenderer,
     Picker,
-    PlaneGeometry,
-    PROJECTION_PERSPECTIVE,
     Quat,
-    Ray,
     RotateGizmo,
     ScaleGizmo,
-    SEMANTIC_POSITION,
-    ShaderMaterial,
-    StandardMaterial,
-    Texture,
     TranslateGizmo,
     Vec3,
     version
@@ -80,7 +72,7 @@ const EASE = 0.98;
 const LEVEL = 0.99;
 
 const CAMERA_HELP =
-    "Paused: drag to orbit, middle or Shift-drag to pan, wheel to zoom, right-drag and W A S D Q E to fly, F to focus, click a camera's icon to select it";
+    "Paused: drag to orbit, middle or Shift-drag to pan, wheel to zoom, right-drag and W A S D Q E to fly, F to focus, click a camera's or light's icon to select it";
 
 // the keys that fly the editor camera
 const FLY_KEYS = /^(Key[WASDQE]|Arrow(Up|Down|Left|Right)|Page(Up|Down))$/;
@@ -95,10 +87,6 @@ const SELECT_COLOR = new Color(1, 1, 1);
 // the viewer's comment orange, gamma-encoded, since the outline pass draws it a gamma step darker
 const COMMENT_COLOR = new Color(...[255, 102, 0].map((v) => (v / 255) ** (1 / 2.2)));
 
-// the editor's selection box: corner brackets a third of the way along each edge, bright where seen, faint behind
-const BOX_ARM = 0.3;
-const BOX_MIN = new Vec3(0.01, 0.01, 0.01);
-const BOX_BEHIND = new Color(1, 1, 1, 0.2);
 const MAX_AREA_OBJECTS = 16;
 const AREA_IMAGE_PX = 800;
 const AREA_IMAGE_QUALITY = 0.85;
@@ -109,17 +97,7 @@ const CSS_URL = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g;
 const PAGE_IMAGE_MS = 3000;
 const SKEW_EPS = 1e-4;
 
-// a camera's icon, as the editor's: this tall on screen, faint where it is behind something
-const ICON_PX = 28;
-const ICON_TEX = 64;
-const ICON_ALPHA_TEST = 0.05;
-const ICON_BEHIND = 0.25;
-
-// the ground grid while paused, as supersplat's: 10 m, 1 m and 0.1 m lines fading out between these distances, m
-// (the far one held inside the camera's far clip, where the plane would end), and whether it shows, across reloads
-const GRID_FADE = [400, 1000];
-const GRID_FADE_FAR = 0.9;
-const GRID_FADE_START = 0.4;
+// whether the ground grid shows while paused, kept across reloads
 const GRID_KEY = 'director-grid';
 
 // the app's html over its canvas (a hud, a splash) hides while paused, so the world shows as in the editor, unless the
@@ -156,171 +134,6 @@ const ICONS = {
     view: 'M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z|M16 13l5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5',
     redo: 'm15 14 5-5-5-5|M20 9H9.5a5.5 5.5 0 0 0 0 11H13'
 };
-
-// the grid's lines, from the world position under each pixel so the plane can follow the camera; supersplat's
-// infinite grid, after https://bgolus.medium.com/the-best-darn-grid-shader-yet-727f9278b9d8. each line is black
-// over a light pixel of the scene and white over a dark one (the editor camera's scene colour, captured before the
-// skybox and transparents), at GRID_INK strengths for 10 m, 1 m and 0.1 m, so a thin line reads on any ground; the
-// axes keep their colours. the plane is drawn GRID_LIFT of the way toward the camera along each view ray, a depth
-// step that grows with distance as the depth buffer's does, so a floor on y = 0 never covers it while what stands
-// on the floor still does
-const GRID_LIFT = '0.002';
-const GRID_INK = ['0.9', '0.7', '0.4'];
-const GRID_VS = /* glsl */ `
-    attribute vec3 vertex_position;
-    uniform mat4 matrix_model;
-    uniform mat4 matrix_viewProjection;
-    uniform vec3 view_position;
-    varying vec3 worldPos;
-    varying vec4 clipPos;
-
-    void main(void) {
-        vec4 p = matrix_model * vec4(vertex_position, 1.0);
-        worldPos = p.xyz;
-        clipPos = matrix_viewProjection * vec4(mix(p.xyz, view_position, ${GRID_LIFT}), 1.0);
-        gl_Position = clipPos;
-    }
-`;
-const GRID_FS = /* glsl */ `
-    uniform vec3 view_position;
-    uniform vec2 uFade;
-    uniform sampler2D uSceneColorMap;
-    varying vec3 worldPos;
-    varying vec4 clipPos;
-
-    float pristineGrid(vec2 uv, vec2 ddx, vec2 ddy, vec2 lineWidth) {
-        vec2 uvDeriv = vec2(length(vec2(ddx.x, ddy.x)), length(vec2(ddx.y, ddy.y)));
-        bvec2 invertLine = bvec2(lineWidth.x > 0.5, lineWidth.y > 0.5);
-        vec2 targetWidth = vec2(
-            invertLine.x ? 1.0 - lineWidth.x : lineWidth.x,
-            invertLine.y ? 1.0 - lineWidth.y : lineWidth.y
-        );
-        vec2 drawWidth = clamp(targetWidth, uvDeriv, vec2(0.5));
-        vec2 lineAA = uvDeriv * 1.5;
-        vec2 gridUV = abs(fract(uv) * 2.0 - 1.0);
-        gridUV.x = invertLine.x ? gridUV.x : 1.0 - gridUV.x;
-        gridUV.y = invertLine.y ? gridUV.y : 1.0 - gridUV.y;
-        vec2 grid2 = smoothstep(drawWidth + lineAA, drawWidth - lineAA, gridUV);
-        grid2 *= clamp(targetWidth / drawWidth, 0.0, 1.0);
-        grid2 = mix(grid2, targetWidth, clamp(uvDeriv * 2.0 - 1.0, 0.0, 1.0));
-        grid2.x = invertLine.x ? 1.0 - grid2.x : grid2.x;
-        grid2.y = invertLine.y ? 1.0 - grid2.y : grid2.y;
-        return mix(grid2.x, 1.0, grid2.y);
-    }
-
-    void main(void) {
-        vec2 pos = worldPos.xz;
-        vec2 ddx = dFdx(pos);
-        vec2 ddy = dFdy(pos);
-        float epsilon = 1.0 / 255.0;
-        float fade = 1.0 - smoothstep(uFade.x, uFade.y, length(worldPos - view_position));
-        if (fade < epsilon) discard;
-
-        // the axes: the 10 m line through 0 alone, x red and z blue
-        vec2 p10 = pos * 0.1;
-        float w10 = 2.0 / 1000.0;
-        float ax = abs(p10.y) < 0.5 ? pristineGrid(vec2(0.5, p10.y), ddx * 0.1, ddy * 0.1, vec2(w10)) : 0.0;
-        float az = abs(p10.x) < 0.5 ? pristineGrid(vec2(p10.x, 0.5), ddx * 0.1, ddy * 0.1, vec2(w10)) : 0.0;
-        float axis = max(ax, az);
-
-        // 10 m, then 1 m, then 0.1 m
-        float a = pristineGrid(p10, ddx * 0.1, ddy * 0.1, vec2(w10)) * ${GRID_INK[0]};
-        float w = 1.0 / 100.0;
-        if (a <= epsilon) a = pristineGrid(pos, ddx, ddy, vec2(w)) * ${GRID_INK[1]};
-        if (a <= epsilon) a = pristineGrid(pos * 10.0, ddx * 10.0, ddy * 10.0, vec2(w)) * ${GRID_INK[2]};
-        a = max(a, axis);
-        if (a * fade <= epsilon) discard;
-
-        // black over a light pixel, white over a dark one
-        vec3 under = texture2D(uSceneColorMap, (clipPos.xy / clipPos.w) * 0.5 + 0.5).rgb;
-        vec3 ink = vec3(1.0 - smoothstep(0.4, 0.6, dot(under, vec3(0.2126, 0.7152, 0.0722))));
-        vec3 color = axis >= a ? (az > ax ? vec3(0.2, 0.2, 1.0) : vec3(1.0, 0.2, 0.2)) : ink;
-        gl_FragColor = vec4(color, a * fade);
-    }
-`;
-const GRID_VS_WGSL = /* wgsl */ `
-    attribute vertex_position: vec3f;
-    uniform matrix_model: mat4x4f;
-    uniform matrix_viewProjection: mat4x4f;
-    uniform view_position: vec3f;
-    varying worldPos: vec3f;
-    varying clipPos: vec4f;
-
-    @vertex
-    fn vertexMain(input: VertexInput) -> VertexOutput {
-        var output: VertexOutput;
-        let p = uniform.matrix_model * vec4f(input.vertex_position, 1.0);
-        output.worldPos = p.xyz;
-        output.clipPos = uniform.matrix_viewProjection * vec4f(mix(p.xyz, uniform.view_position, ${GRID_LIFT}), 1.0);
-        output.position = output.clipPos;
-        return output;
-    }
-`;
-const GRID_FS_WGSL = /* wgsl */ `
-    uniform view_position: vec3f;
-    uniform uFade: vec2f;
-    var uSceneColorMap: texture_2d<f32>;
-    var uSceneColorMapSampler: sampler;
-    varying worldPos: vec3f;
-    varying clipPos: vec4f;
-
-    fn pristineGrid(uv: vec2f, ddx: vec2f, ddy: vec2f, lineWidth: vec2f) -> f32 {
-        let uvDeriv = vec2f(length(vec2f(ddx.x, ddy.x)), length(vec2f(ddx.y, ddy.y)));
-        let invertLine = vec2<bool>(lineWidth.x > 0.5, lineWidth.y > 0.5);
-        let targetWidth = vec2f(
-            select(lineWidth.x, 1.0 - lineWidth.x, invertLine.x),
-            select(lineWidth.y, 1.0 - lineWidth.y, invertLine.y)
-        );
-        let drawWidth = clamp(targetWidth, uvDeriv, vec2f(0.5));
-        let lineAA = uvDeriv * 1.5;
-        var gridUV = abs(fract(uv) * 2.0 - 1.0);
-        gridUV.x = select(1.0 - gridUV.x, gridUV.x, invertLine.x);
-        gridUV.y = select(1.0 - gridUV.y, gridUV.y, invertLine.y);
-        var grid2 = smoothstep(drawWidth + lineAA, drawWidth - lineAA, gridUV);
-        grid2 *= clamp(targetWidth / drawWidth, vec2f(0.0), vec2f(1.0));
-        grid2 = mix(grid2, targetWidth, clamp(uvDeriv * 2.0 - 1.0, vec2f(0.0), vec2f(1.0)));
-        grid2.x = select(grid2.x, 1.0 - grid2.x, invertLine.x);
-        grid2.y = select(grid2.y, 1.0 - grid2.y, invertLine.y);
-        return mix(grid2.x, 1.0, grid2.y);
-    }
-
-    @fragment
-    fn fragmentMain(input: FragmentInput) -> FragmentOutput {
-        var output: FragmentOutput;
-        let pos = input.worldPos.xz;
-        let ddx = dpdx(pos);
-        let ddy = dpdy(pos);
-        let epsilon = 1.0 / 255.0;
-        let fade = 1.0 - smoothstep(uniform.uFade.x, uniform.uFade.y, length(input.worldPos - uniform.view_position));
-
-        // every line first, and the scene under it, as derivatives and sampling need uniform control flow
-        let p10 = pos * 0.1;
-        let w10 = 2.0 / 1000.0;
-        let ax = select(0.0, pristineGrid(vec2f(0.5, p10.y), ddx * 0.1, ddy * 0.1, vec2f(w10)), abs(p10.y) < 0.5);
-        let az = select(0.0, pristineGrid(vec2f(p10.x, 0.5), ddx * 0.1, ddy * 0.1, vec2f(w10)), abs(p10.x) < 0.5);
-        let axis = max(ax, az);
-        let w = 1.0 / 100.0;
-        let a10 = pristineGrid(p10, ddx * 0.1, ddy * 0.1, vec2f(w10)) * ${GRID_INK[0]};
-        let a1 = pristineGrid(pos, ddx, ddy, vec2f(w)) * ${GRID_INK[1]};
-        let a01 = pristineGrid(pos * 10.0, ddx * 10.0, ddy * 10.0, vec2f(w)) * ${GRID_INK[2]};
-        let a = max(select(select(a01, a1, a1 > epsilon), a10, a10 > epsilon), axis);
-        var uv = (input.clipPos.xy / input.clipPos.w) * 0.5 + vec2f(0.5);
-        uv.y = 1.0 - uv.y;
-        let under = textureSampleLevel(uSceneColorMap, uSceneColorMapSampler, uv, 0.0).rgb;
-        if (fade < epsilon || a * fade <= epsilon) {
-            discard;
-        }
-
-        // black over a light pixel, white over a dark one
-        let ink = vec3f(1.0 - smoothstep(0.4, 0.6, dot(under, vec3f(0.2126, 0.7152, 0.0722))));
-        var color = ink;
-        if (axis >= a) {
-            color = select(vec3f(1.0, 0.2, 0.2), vec3f(0.2, 0.2, 1.0), az > ax);
-        }
-        output.color = vec4f(color, a * fade);
-        return output;
-    }
-`;
 
 // what each toolbar button does, with its keys, shown on hover
 const TIPS = {
@@ -496,43 +309,6 @@ const svg = (name, cls) => {
     }
     return s;
 };
-
-// engine 2.23's gizmo hit test writes each hit point into the vector holding its ray direction, so handles tested
-// after a hit are missed or mistaken (an x arrow seen head-on picks y); the same test with vectors of its own
-const [hitStart, hitEnd, hitDir, hitPoint] = [new Vec3(), new Vec3(), new Vec3(), new Vec3()];
-const [hitTM, hitInv] = [new Mat4(), new Mat4()];
-const hitRay = new Ray();
-function hitTest(x, y) {
-    const cam = this._camera;
-    cam.screenToWorld(x, y, 0, hitStart);
-    cam.screenToWorld(x, y, cam.farClip - cam.nearClip, hitEnd);
-    hitDir.sub2(hitEnd, hitStart).normalize();
-    const hits = [];
-    for (const shape of this.intersectShapes) {
-        if (shape.disabled || !shape.entity.enabled) {
-            continue;
-        }
-        const parent = shape.entity.getWorldTransform();
-        for (const { tris, transform, priority } of shape.triData) {
-            hitTM.copy(parent).mul(transform);
-            hitInv.copy(hitTM).invert();
-            hitInv.transformPoint(hitStart, hitRay.origin);
-            hitInv.transformVector(hitDir, hitRay.direction);
-            hitRay.direction.normalize();
-            for (const t of tris) {
-                if (t.intersectsRay(hitRay, hitPoint)) {
-                    hits.push({
-                        dist: hitTM.transformPoint(hitPoint).sub(hitStart).length(),
-                        meshInstances: shape.meshInstances,
-                        priority
-                    });
-                }
-            }
-        }
-    }
-    hits.sort((a, b) => (a.priority !== 0 && b.priority !== 0 ? b.priority - a.priority : a.dist - b.dist));
-    return hits[0]?.meshInstances ?? [];
-}
 
 const read = (e) => {
     const [p, r, s] = [e.getLocalPosition(), e.getLocalEulerAngles(), e.getLocalScale()];
@@ -751,12 +527,7 @@ export const mountTools = async (entry) => {
             picker.resize(Math.max(1, canvas.clientWidth | 0), Math.max(1, canvas.clientHeight | 0));
             picker.prepare(cam.camera, app.scene, pickLayers());
         };
-        // a camera's icon stands for its camera
-        const iconOf = new WeakMap();
         const owner = (node) => {
-            if (iconOf.has(node)) {
-                return iconOf.get(node);
-            }
             let n = node;
             while (n && !(n instanceof Entity)) {
                 n = n.parent;
@@ -835,109 +606,7 @@ export const mountTools = async (entry) => {
             }
         };
 
-        // camera icons, as the editor's: one per app camera, facing the view at a steady size on screen, while paused.
-        // their layer is the editor camera's alone, under the gizmos', and picked, so a click on one selects its camera
-        const iconLayer = new Layer({ name: 'DirectorIcons' });
-        app.scene.layers.push(iconLayer);
-        const iconRoot = new Entity('DirectorIcons');
-        mine.add(iconRoot);
-        app.root.addChild(iconRoot);
-        const glyph = Object.assign(document.createElement('canvas'), { width: ICON_TEX, height: ICON_TEX });
-        const g2 = glyph.getContext('2d');
-        g2.scale(ICON_TEX / 24, ICON_TEX / 24);
-        Object.assign(g2, { lineCap: 'round', lineJoin: 'round' });
-        for (const [w, c] of [
-            [5, 'rgba(0, 0, 0, 0.6)'],
-            [2, '#fff']
-        ]) {
-            Object.assign(g2, { lineWidth: w, strokeStyle: c });
-            g2.stroke(new Path2D(ICONS.view.replaceAll('|', ' ')));
-        }
-        const glyphTex = new Texture(app.graphicsDevice, {
-            name: 'DirectorCameraIcon',
-            width: ICON_TEX,
-            height: ICON_TEX,
-            addressU: ADDRESS_CLAMP_TO_EDGE,
-            addressV: ADDRESS_CLAMP_TO_EDGE
-        });
-        glyphTex.setSource(glyph);
-        const [iconFront, iconBack] = [1, ICON_BEHIND].map((opacity) => {
-            const m = Object.assign(new StandardMaterial(), {
-                useLighting: false,
-                useFog: false,
-                useSkybox: false,
-                diffuse: new Color(0, 0, 0),
-                emissive: new Color(1, 1, 1),
-                emissiveMap: glyphTex,
-                opacityMap: glyphTex,
-                opacityMapChannel: 'a',
-                opacity,
-                alphaTest: ICON_ALPHA_TEST,
-                blendType: BLEND_NORMAL,
-                depthWrite: false,
-                depthTest: opacity === 1,
-                cull: CULLFACE_NONE
-            });
-            m.update();
-            return m;
-        });
-        const quad = (name, material) => {
-            const e = new Entity(name);
-            e.addComponent('render', { type: 'plane', material, layers: [iconLayer.id], castShadows: false });
-            return e;
-        };
-        const icons = new Map();
-        const syncIcons = () => {
-            const now = new Set(app.root.findComponents('camera').filter((c) => !isMine(c.entity)));
-            for (const [c, icon] of icons) {
-                if (now.has(c)) {
-                    continue;
-                }
-                icon.destroy();
-                icons.delete(c);
-            }
-            for (const c of now) {
-                if (icons.has(c)) {
-                    continue;
-                }
-                const icon = quad('DirectorCameraIcon', iconFront);
-                const back = quad('DirectorCameraIconBehind', iconBack);
-                back.render.meshInstances[0].pick = false;
-                icon.addChild(back);
-                iconRoot.addChild(icon);
-                iconOf.set(icon, c.entity);
-                icons.set(c, icon);
-            }
-        };
-        const toIcon = new Vec3();
-        const placeIcons = () => {
-            const on = paused && !commenting && !capturing;
-            if (iconRoot.enabled !== on) {
-                iconRoot.enabled = on;
-            }
-            if (!on) {
-                return;
-            }
-            const c = cam.camera;
-            const px = (2 * ICON_PX) / Math.max(1, canvas.clientHeight);
-            const tan = Math.tan((c.fov * Math.PI) / 360);
-            for (const [cc, icon] of icons) {
-                const p = cc.entity.getPosition();
-                const depth = toIcon.sub2(p, cam.getPosition()).dot(cam.forward);
-                icon.enabled = cc.entity.enabled && depth > c.nearClip;
-                if (!icon.enabled) {
-                    continue;
-                }
-                const s = px * (c.projection === PROJECTION_PERSPECTIVE ? depth * tan : c.orthoHeight);
-                icon.setPosition(p);
-                icon.setRotation(cam.getRotation());
-                icon.rotateLocal(90, 0, 0);
-                icon.setLocalScale(s, s, s);
-            }
-        };
-
-        // the ground grid, in a layer of the editor camera's alone after the world's transparent part, never picked.
-        // a plane twice the fade wide follows the camera, so it shows no edge
+        // the ground grid, in a layer of the editor camera's alone after the world's transparent part, never picked
         const gridLayer = new Layer({ name: 'DirectorGrid' });
         const world = app.scene.layers.getLayerByName('World');
         if (world) {
@@ -947,25 +616,24 @@ export const mountTools = async (entry) => {
         }
         ourLayers.add(gridLayer);
 
-        const gridMat = new ShaderMaterial({
-            uniqueName: 'director-grid',
-            vertexGLSL: GRID_VS,
-            fragmentGLSL: GRID_FS,
-            vertexWGSL: GRID_VS_WGSL,
-            fragmentWGSL: GRID_FS_WGSL,
-            attributes: { vertex_position: SEMANTIC_POSITION }
-        });
-        Object.assign(gridMat, { blendType: BLEND_NORMAL, depthWrite: false, cull: CULLFACE_NONE });
-        gridMat.update();
-        const gridMI = new MeshInstance(Mesh.fromGeometry(app.graphicsDevice, new PlaneGeometry()), gridMat);
-        gridMI.pick = false;
+        // the engine's grid: anti-aliased 10 m, 1 m and 0.1 m lines that follow the camera and fade out with distance,
+        // black over light parts of the scene and white over dark ones (from the editor camera's scene colour), with
+        // the axes in their colours
+        const gridLines = new Grid(app.graphicsDevice);
+        gridLines.contrast = true;
+        for (const mi of gridLines.meshInstances) {
+            mi.pick = false;
+        }
         const grid = new Entity('DirectorGrid');
         mine.add(grid);
-        grid.addComponent('render', { meshInstances: [gridMI], layers: [gridLayer.id], castShadows: false });
+        grid.addComponent('render', {
+            meshInstances: gridLines.meshInstances,
+            layers: [gridLayer.id],
+            castShadows: false
+        });
         grid.enabled = false;
         app.root.addChild(grid);
         let gridOn = localStorage.getItem(GRID_KEY) !== '0';
-        let gridFar = 0;
         const placeGrid = () => {
             const on = gridOn && paused && !capturing;
             if (grid.enabled !== on) {
@@ -975,18 +643,6 @@ export const mountTools = async (entry) => {
                 editor.camera.requestSceneColorMap(on);
                 skyInGrab(on);
             }
-            if (!on) {
-                return;
-            }
-            const far = cam.camera.farClip;
-            if (far !== gridFar) {
-                gridFar = far;
-                const end = Math.min(GRID_FADE[1], far * GRID_FADE_FAR);
-                gridMat.setParameter('uFade', [Math.min(GRID_FADE[0], end * GRID_FADE_START), end]);
-                grid.setLocalScale(end * 2, 1, end * 2);
-            }
-            const p = cam.getPosition();
-            grid.setPosition(p.x, 0, p.z);
         };
         // the capture happens where the depth layer is, before the skybox by default: while the grid shows (paused, so
         // only the editor camera and the app's render-target cameras draw), the depth layer moves after the skybox, so
@@ -1030,37 +686,20 @@ export const mountTools = async (entry) => {
         };
         setUi(uiOn);
 
-        // a selected camera shows what it sees, as the editor's camera gizmo does: its near and far planes, joined
-        const frustum = Array.from({ length: 24 }, () => new Vec3());
-        const frustumTM = new Mat4();
-        const drawFrustum = (e) => {
-            const c = e.camera;
-            const [n, f] = [c.nearClip, c.farClip];
-            const d = app.graphicsDevice;
-            const aspect = (d.width * c.rect.z) / (d.height * c.rect.w);
-            const tan = Math.tan((c.fov * Math.PI) / 360);
-            const [ny, fy] =
-                c.projection === PROJECTION_PERSPECTIVE ? [n * tan, f * tan] : [c.orthoHeight, c.orthoHeight];
-            const corner = (k, h, z, out) =>
-                out.set((k === 0 || k === 1 ? 1 : -1) * h * aspect, (k === 1 || k === 2 ? 1 : -1) * h, -z);
-            let i = 0;
-            for (let k = 0; k < 4; k++) {
-                corner(k, ny, n, frustum[i++]);
-                corner((k + 1) % 4, ny, n, frustum[i++]);
-                corner(k, fy, f, frustum[i++]);
-                corner((k + 1) % 4, fy, f, frustum[i++]);
-                corner(k, ny, n, frustum[i++]);
-                corner(k, fy, f, frustum[i++]);
-            }
-            frustumTM.setTRS(e.getPosition(), e.getRotation(), Vec3.ONE);
-            for (const v of frustum) {
-                frustumTM.transformPoint(v, v);
-            }
-            app.drawLines(frustum, BOX_BEHIND, false, immediate);
-            app.drawLines(frustum, SELECT_COLOR, true, immediate);
-        };
+        // the editor's helpers, the engine's own as in its editor example: an icon at each camera and light of the app,
+        // a selected camera's frustum and a selected light's shape, and corner brackets round the selection's bounds.
+        // they keep the scene's depth, so what is behind something draws faint, in a layer before the transform
+        // gizmos', which clears it; they draw for the editor camera alone, while paused. their handles would edit clip
+        // planes, light ranges and sizes past the kept edits, which hold transforms only, so they are off: the scale
+        // gizmo sizes things. a click on an icon selects what it stands for
+        const hlayer = Gizmo.createLayer(app, 'DirectorHelpers', undefined, true);
+        ourLayers.add(hlayer);
 
-        // gizmos, created before our canvas listeners so a handle press is known when ours runs
+        // the helpers are placed ahead of their own draw each frame, so a change shows on the frame it happens
+        app.on('prerender', () => placeHelpers());
+
+        // gizmos, created before our canvas listeners so a handle press is known when ours runs, and the transform
+        // gizmos before the helpers, so a press on a handle goes to it rather than to an icon behind
         const glayer = Gizmo.createLayer(app, 'DirectorGizmo');
         ourLayers.add(glayer);
         const gizmos = {
@@ -1068,49 +707,66 @@ export const mountTools = async (entry) => {
             rotate: new RotateGizmo(cam.camera, glayer),
             scale: new ScaleGizmo(cam.camera, glayer)
         };
-        for (const g of Object.values(gizmos)) {
+        const helpers = {
+            icons: new IconGizmo(cam.camera, hlayer),
+            cameras: new CameraGizmo(cam.camera, hlayer),
+            lights: new LightGizmo(cam.camera, hlayer),
+            bounds: new BoundingBoxGizmo(cam.camera, hlayer)
+        };
+        // a press on an icon names what it stands for, for our click handling, which hears the press too: the click
+        // selects it unless something of the scene stands in front of it there (a light inside a model)
+        let iconTook = null;
+        const pickIcon = (node) => (iconTook = node);
+        for (const g of [...Object.values(gizmos), ...Object.values(helpers)]) {
             mine.add(g.root);
-            if (typeof g._getSelection === 'function') {
-                g._getSelection = hitTest;
-            }
+            g.on('icon:select', pickIcon);
+        }
+        for (const h of [helpers.cameras, helpers.lights, helpers.bounds]) {
+            h.handles = false;
+            h.readout = false;
         }
 
-        // the outline and box follow the camera once the frame's pose is final, playing or paused
-        const selBox = new BoundingBox();
-        const boxLines = Array.from({ length: 48 }, () => new Vec3());
+        // a selected camera or light shows its frustum or shape rather than an icon, which, with the view at the
+        // camera (View from camera), would cover the view and take every click
+        helpers.cameras.icon = false;
+        helpers.lights.icon = false;
+
+        // the cameras and lights of the app, each shown by its icon until selected
+        let helperNodes = [];
+        const syncIcons = () => {
+            const of = (type) => app.root.findComponents(type).map((c) => c.entity);
+            helperNodes = [...new Set([...of('camera'), ...of('light')])].filter((e) => !isMine(e));
+        };
+        // a camera or light at the view, or behind it, shows no icon: the game camera's would fill the view after a pause
+        const toHelper = new Vec3();
+        const ahead = (e) => toHelper.sub2(e.getPosition(), cam.getPosition()).dot(cam.forward) > cam.camera.nearClip;
+        const placeHelpers = () => {
+            const on = paused && !commenting && !capturing;
+            const picked = on ? shown().filter((e) => !isMine(e)) : [];
+            const want = {
+                icons: on ? helperNodes.filter((e) => !picked.includes(e) && ahead(e)) : [],
+                cameras: picked.filter((e) => e.camera),
+                lights: picked.filter((e) => e.light),
+                bounds: picked
+            };
+            for (const [k, h] of Object.entries(helpers)) {
+                const nodes = want[k];
+                if (nodes.length === h.nodes.length && nodes.every((n, i) => n === h.nodes[i])) {
+                    continue;
+                }
+                if (nodes.length) {
+                    h.attach(nodes);
+                } else {
+                    h.detach();
+                }
+            }
+        };
+
+        // the outline follows the camera once the frame's pose is final, playing or paused
         app.on('prerender', () => {
             outline.frameUpdate(cam, immediate, false);
-            placeIcons();
             placeGrid();
             eyeCheck();
-            if (!capturing) {
-                for (const e of shown()) {
-                    if (e.camera && !isMine(e)) {
-                        drawFrustum(e);
-                    }
-                }
-            }
-            const b = !capturing && boundsOf(shown(), selBox);
-            if (!b) {
-                return;
-            }
-            b.halfExtents.add(BOX_MIN);
-            const { center: c, halfExtents: h } = b;
-            let i = 0;
-            for (const x of [-1, 1]) {
-                for (const y of [-1, 1]) {
-                    for (const z of [-1, 1]) {
-                        for (const k of ['x', 'y', 'z']) {
-                            const [from, to] = [boxLines[i++], boxLines[i++]];
-                            from.set(c.x + h.x * x, c.y + h.y * y, c.z + h.z * z);
-                            to.copy(from);
-                            to[k] -= h[k] * BOX_ARM * { x, y, z }[k];
-                        }
-                    }
-                }
-            }
-            app.drawLines(boxLines, BOX_BEHIND, false, immediate);
-            app.drawLines(boxLines, SELECT_COLOR, true, immediate);
         });
 
         // edits: one doc per entity path, applied once when the entity appears; the app's own writes win after that
@@ -1375,8 +1031,8 @@ export const mountTools = async (entry) => {
         for (const [name, g] of Object.entries(gizmos)) {
             g.coordSpace = space;
 
-            // engine 2.24 snaps rotation by snapAngleIncrement, deprecating the rotate gizmo's snapIncrement
-            g[name === 'rotate' && 'snapAngleIncrement' in g ? 'snapAngleIncrement' : 'snapIncrement'] = SNAP[name];
+            // the rotate gizmo snaps angles by its own increment
+            g[name === 'rotate' ? 'snapAngleIncrement' : 'snapIncrement'] = SNAP[name];
             g.enabled = false;
             g.on('pointer:down', (_x, _y, mi) => {
                 if (name !== tool) {
@@ -1878,10 +1534,12 @@ export const mountTools = async (entry) => {
             document.dispatchEvent(new Event('agent:layout'));
         });
         canvas.addEventListener('pointerdown', (e) => {
+            const icon = iconTook;
+            iconTook = null;
             if (e.button !== 0) {
                 return;
             }
-            down = { x: e.offsetX, y: e.offsetY, handle: onHandle };
+            down = { x: e.offsetX, y: e.offsetY, handle: onHandle, icon };
         });
         canvas.addEventListener('pointerup', async (e) => {
             const d = down;
@@ -1889,7 +1547,15 @@ export const mountTools = async (entry) => {
             if (!d || d.handle || Math.hypot(e.offsetX - d.x, e.offsetY - d.y) > CLICK_SLOP) {
                 return;
             }
-            const { e: hit } = await gpuPick(e.offsetX, e.offsetY);
+            const picked = await gpuPick(e.offsetX, e.offsetY);
+            let hit = picked.e;
+            if (d.icon) {
+                const eye = cam.getPosition();
+                const at = picked.p && eye.distance(toHelper.set(...picked.p));
+                if (!at || at > eye.distance(d.icon.getPosition())) {
+                    hit = owner(d.icon);
+                }
+            }
             const toggled = hit && (sel.includes(hit) ? sel.filter((x) => x !== hit) : [...sel, hit]);
             select(hit ? (e.shiftKey ? toggled : [hit]) : e.shiftKey ? sel : []);
         });
@@ -2180,8 +1846,7 @@ export const mountTools = async (entry) => {
                 priority: g.priority,
                 rect: g.rect.clone(),
                 layers: [
-                    ...g.layers.filter((id) => id !== glayer.id),
-                    iconLayer.id,
+                    ...g.layers.filter((id) => id !== glayer.id && id !== hlayer.id),
                     gridLayer.id,
 
                     // the grid's scene colour is captured where the depth layer is drawn
@@ -2189,6 +1854,11 @@ export const mountTools = async (entry) => {
                 ]
             });
             app.root.addChild(editor);
+
+            // the helpers draw for the editor camera alone, which takes their layer off the game camera
+            for (const h of Object.values(helpers)) {
+                h.camera = editor.camera;
+            }
             poseFrom(game);
         };
         const useCam = (c) => {
@@ -2487,6 +2157,7 @@ export const mountTools = async (entry) => {
             app,
             select,
             gizmos,
+            helpers,
             hud,
             pause,
             resume,

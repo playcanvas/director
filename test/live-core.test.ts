@@ -202,8 +202,8 @@ describe('engine discovery', () => {
     class Entity {
         kind = 'entity';
     }
-    const engine = (version = '2.23.0') => ({ Entity, version });
-    const entry = (extra = {}) => ({ app: { root: new Entity() }, version: '2.23.0', ...extra });
+    const engine = (version = '2.24.0') => ({ Entity, version });
+    const entry = (extra = {}) => ({ app: { root: new Entity() }, version: '2.24.0', ...extra });
     const env = (over: Record<string, unknown> = {}) => ({
         pc: undefined,
         importMap: undefined,
@@ -287,13 +287,14 @@ describe('engine discovery', () => {
     });
 
     test('problems say what is missing and how to fix it', () => {
-        assert.equal(core.problem({ version: '2.23.0' }, engine()), null);
-        assert.equal(core.problem({ version: '2.24.1' }, engine('2.24.1')), null);
+        assert.equal(core.problem({ version: '2.24.0' }, engine()), null);
+        assert.equal(core.problem({ version: '2.25.1' }, engine('2.25.1')), null);
+        // the gizmos, grid and icons the tools draw with are the engine's own from 2.24
         assert.match(
-            core.problem({ version: '2.22.5' }, engine('2.22.5')),
-            /2\.22\.5.*2\.23\.0 or newer.*npm i playcanvas@\^2\.23/
+            core.problem({ version: '2.23.4' }, engine('2.23.4')),
+            /2\.23\.4.*2\.24\.0 or newer.*npm i playcanvas@\^2\.24/
         );
-        assert.match(core.problem({ version: '2.23.0' }, null), /bundled.*register\(app, \{ version: pc\.version/s);
+        assert.match(core.problem({ version: '2.24.0' }, null), /bundled.*register\(app, \{ version: pc\.version/s);
         assert.match(core.problem(null, null), /no PlayCanvas app/);
     });
 });

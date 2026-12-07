@@ -23,7 +23,7 @@ runs entirely on your machine.
 
 ## Install
 
-Requires [Node.js](https://nodejs.org) 22.18+, Chrome or Chromium, and apps on PlayCanvas Engine 2.23+.
+Requires [Node.js](https://nodejs.org) 22.18+, Chrome or Chromium, and apps on PlayCanvas Engine 2.24+.
 
 <details>
 <summary><strong>Claude Code</strong></summary>

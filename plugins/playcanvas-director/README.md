@@ -52,15 +52,16 @@ opens it in your browser:
 Director never starts, restarts or stops the dev server. While it isn't answering the viewer shows a waiting banner and
 attaches when it comes up; an attached server that goes away shows as unreachable. The project's own hot reload works
 through the proxy (websockets included); a server with none (static files, a plain Express server) gets a reload of
-the view when a file under the project changes. Any app on engine 2.23 or newer is found through the engine's devtools
+the view when a file under the project changes. Any app on engine 2.24 or newer is found through the engine's devtools
 hook, whatever its stack; an app whose engine is bundled into its own code adds one line, which the viewer shows.
 
 The app runs as in its own tab. The toolbar in a strip above the app, off its canvas, pauses it (⌘P, or Ctrl+P off a Mac, as in Unity): its updates, input, pointer lock and
 audio stop, and an editor camera takes over, as in the PlayCanvas Editor and driven by the Inspector's orbit and fly:
 drag to orbit, middle-drag or Shift+drag to pan, the wheel to zoom, right-drag to look and W/A/S/D/Q/E to fly, and F
 to focus the selection (or the whole scene), while the game camera stays where the app put it. Every toolbar button names what
-it does and its key on hover. Playing, the viewer around the app dims and the play button is lit. Paused, step one frame (⌥⌘P), click an entity to select it (each camera shows as an icon, and selected,
-as what it sees; and View from camera in the toolbar puts the editor camera at its view), switch between move, rotate and
+it does and its key on hover. Playing, the viewer around the app dims and the play button is lit. Paused, step one frame (⌥⌘P), click an entity to select it (each camera and light shows as an icon, and selected,
+as its frustum or the light's shape, with corner brackets round the selection's bounds, all the engine's own gizmos;
+and View from camera in the toolbar puts the editor camera at its view), switch between move, rotate and
 scale with 1/2/3, toggle local/world with X, snap with Shift and undo with Ctrl/⌘+Z. A ground grid on y = 0 (10 m,
 1 m and 0.1 m lines, black over light ground and white over dark, red along X and blue along Z, fading out with
 distance) shows to the editor camera only; the
