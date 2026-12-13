@@ -1,0 +1,1274 @@
+diff --git a/src/entity-inspector-script.js b/src/entity-inspector-script.js
+index 0d9961f..6ee7902 100644
+--- a/src/entity-inspector-script.js
++++ b/src/entity-inspector-script.js
+@@ -59,6 +59,15 @@ class EntityInspector extends Script {
+      */
+     top = 0;
+ 
++    /**
++     * The color theme of the panel: 'auto' follows the `prefers-color-scheme` of the window the
++     * panel is in.
++     *
++     * @attribute
++     * @type {'auto'|'light'|'dark'}
++     */
++    theme = 'auto';
++
+     /**
+      * The `KeyboardEvent.code` or `key` that shows and hides the panel. Empty disables the key.
+      *
+@@ -113,6 +122,7 @@ class EntityInspector extends Script {
+             dock: this.dock,
+             width: this.width,
+             top: this.top,
++            theme: this.theme,
+             toggleKey: this.toggleKey,
+             pauseKey: this.pauseKey,
+             stepKey: this.stepKey,
+diff --git a/src/inspector.js b/src/inspector.js
+index 47a3588..b5cc7bc 100644
+--- a/src/inspector.js
++++ b/src/inspector.js
+@@ -82,6 +82,9 @@ import { TRANSFORM_POINTER_EVENTS, TransformTool } from './transform-tool.js';
+  * @property {(visible: boolean) => void} [onVisibleChange] - Called with the new visibility
+  * whenever the panel is shown or hidden, whether through {@link Inspector#visible}, the toggle key
+  * or the panel's own close button.
++ * @property {'auto'|'light'|'dark'} [theme] - The color theme of the panel. Defaults to 'auto',
++ * which follows the `prefers-color-scheme` of the window the panel is in. See
++ * {@link Inspector#theme}.
+  * @property {string|null} [storageKey] - The local storage key the panel's settings are kept
+  * under, so they survive a reload or a restart of the app: the physics drawing switch and options,
+  * the bodies excluded from it (by entity path), the active tab, the panel width, the MCP switch,
+@@ -111,6 +114,9 @@ import { TRANSFORM_POINTER_EVENTS, TransformTool } from './transform-tool.js';
+  * @ignore
+  */
+ 
++// the values of the theme option
++const THEMES = ['auto', 'light', 'dark'];
++
+ // the Bullet debug flag behind each boolean option
+ const PHYSICS_FLAGS = {
+     wireframe: DEBUG_DRAW.WIREFRAME,
+@@ -358,6 +364,26 @@ class Inspector {
+      */
+     _popup = null;
+ 
++    /**
++     * @type {'auto'|'light'|'dark'}
++     * @private
++     */
++    _theme = 'auto';
++
++    /**
++     * The window whose color scheme the panel follows, the one it is in.
++     *
++     * @type {Window|null}
++     * @private
++     */
++    _themeView = null;
++
++    /**
++     * @type {MediaQueryList|null}
++     * @private
++     */
++    _themeMedia = null;
++
+     /**
+      * @type {GraphNode|null}
+      * @private
+@@ -1371,11 +1397,13 @@ class Inspector {
+         this._dock = options.dock === 'left' ? 'left' : 'right';
+         this._width = Math.max(240, Math.min(1600, options.width ?? 420));
+         this._top = Math.max(0, options.top ?? 0);
++        if (THEMES.includes(options.theme)) this._theme = options.theme;
+ 
+         this._wire = new WireRenderer(app);
+         this._textures = new TextureRenderer(app);
+         this._perf = new PerfCapture(app);
+         this._buildDom();
++        this._applyTheme();
+         this._hierarchy.setRoot(app.root);
+         this._gpuWasEnabled = !!app.graphicsDevice.gpuProfiler?.enabled;
+         this._physics = new AmmoDebugDraw(app);
+@@ -1443,6 +1471,8 @@ class Inspector {
+         this._menu?.destroy();
+         this._menu = null;
+         this._textures.destroy();
++        this._themeMedia?.removeEventListener('change', this._onThemeChange);
++        this._themeMedia = null;
+         this._host?.remove();
+         this._host = null;
+     }
+@@ -1472,6 +1502,55 @@ class Inspector {
+         return this._visible;
+     }
+ 
++    /**
++     * The color theme of the panel: 'light' or 'dark', or 'auto' to follow the
++     * `prefers-color-scheme` of the window the panel is in, also once popped out. Set as the
++     * `data-theme` attribute of the panel's host element.
++     *
++     * @type {'auto'|'light'|'dark'}
++     */
++    set theme(value) {
++        this._theme = THEMES.includes(value) ? value : 'auto';
++        this._applyTheme();
++    }
++
++    get theme() {
++        return this._theme;
++    }
++
++    /**
++     * Marks the host with the theme for the styles, follows the color scheme of the window it is
++     * now in, and redraws what is drawn in the theme's colors.
++     *
++     * @private
++     */
++    _applyTheme() {
++        const host = this._host;
++        if (!host) return;
++        host.dataset.theme = this._theme;
++        const view = host.ownerDocument.defaultView;
++        if (view !== this._themeView) {
++            this._themeMedia?.removeEventListener('change', this._onThemeChange);
++            this._themeView = view;
++            this._themeMedia = view?.matchMedia?.('(prefers-color-scheme: light)') ?? null;
++            this._themeMedia?.addEventListener('change', this._onThemeChange);
++        }
++        this._onThemeChange();
++    }
++
++    /**
++     * The theme, or the color scheme it follows, changed: redraws the charts, which read the
++     * theme's colors once, and paints a popped-out window behind the panel to match.
++     *
++     * @private
++     */
++    _onThemeChange = () => {
++        this._perfCharts.restyle();
++        if (this._popup && this._host) {
++            this._popup.document.body.style.background = this._popup.getComputedStyle(this._host).getPropertyValue('--pci-bg');
++        }
++    };
++
+     /**
+      * Whether the inspector offers its tools to AI agents: tools that read the app as the panel
+      * shows it, the hierarchy, the lists of its tabs and any object by id, and tools that record
+@@ -1802,13 +1881,14 @@ class Inspector {
+         const doc = popup.document;
+         doc.title = 'Inspector';
+         doc.documentElement.style.height = '100%';
+-        doc.body.style.cssText = 'margin: 0; height: 100%; background: #182022; overflow: hidden;';
++        doc.body.style.cssText = 'margin: 0; height: 100%; overflow: hidden;';
+         doc.body.appendChild(doc.adoptNode(this._host));
+ 
+         popup.addEventListener('pagehide', this._onPopupHide);
+         popup.addEventListener('keydown', this._onKeyDown);
+ 
+         this._popup = popup;
++        this._applyTheme();
+         this._applyLayout();
+     }
+ 
+@@ -1840,6 +1920,7 @@ class Inspector {
+         }
+ 
+         if (!popup.closed) popup.close();
++        this._applyTheme();
+         this._applyLayout();
+         this._applyVisibility();
+     }
+diff --git a/src/perf-chart.js b/src/perf-chart.js
+index 68d2a3a..fb22c53 100644
+--- a/src/perf-chart.js
++++ b/src/perf-chart.js
+@@ -408,6 +408,31 @@ function niceCeil(value) {
+     return 10 * power;
+ }
+ 
++// the alphas, in hundredths, the theme's ink is drawn at over the charts
++const INK = [2, 3, 4, 5, 7, 10, 22, 25, 35, 40, 45, 60];
++
++/**
++ * @param {string} color - A CSS color written as hex or rgb(); empty reads as black.
++ * @returns {number[]} Its red, green and blue, from 0 to 255.
++ */
++function channels(color) {
++    if (color[0] !== '#') return (color.match(/[\d.]+/g) ?? [0, 0, 0]).slice(0, 3).map(Number);
++    const hex = color.length === 4 ? [...color.slice(1)].map(c => c + c).join('') : color.slice(1);
++    return [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16));
++}
++
++/**
++ * @param {number[]} rgb - Red, green and blue, from 0 to 255.
++ * @returns {number} Their relative luminance, as WCAG defines it for contrast.
++ */
++function luminance(rgb) {
++    const [r, g, b] = rgb.map((c) => {
++        c /= 255;
++        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
++    });
++    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
++}
++
+ /**
+  * A horizontal scrollbar: a track with a thumb sized to the part of something in view. The thumb
+  * is dragged to pan, the track beside it clicked to page and the bar scrolled over to pan. It only
+@@ -501,6 +526,25 @@ class PerfScrollbar {
+     }
+ }
+ 
++/**
++ * The colors the charts are drawn in, read from the theme tokens of the panel they are in.
++ *
++ * @typedef {object} PerfPalette
++ * @property {boolean} ok - Whether the tokens could be read: not while the charts are detached.
++ * @property {string} body - Titles and labels.
++ * @property {string} secondary - Names in the gutter.
++ * @property {string} label - Controls in the gutter.
++ * @property {string} muted - Messages and the time scale.
++ * @property {string} faint - Names of what is switched off.
++ * @property {string} strong - Marks of the frame shown and of spikes cut off.
++ * @property {string} gap - The shade over a gap between frames.
++ * @property {string} backing - The backing of a label over the bars.
++ * @property {Record<number, string>} ink - The theme's ink at each of {@link INK}.
++ * @property {(color: string) => string} tint - A series color as drawn as a mark.
++ * @property {(color: string) => string} text - A series color as drawn as text.
++ * @ignore
++ */
++
+ /**
+  * The charts of a capture, a column per frame or per group of frames, with the frame they show
+  * picked by a cursor that every chart shares, the events of the frames in a row per kind below
+@@ -830,6 +874,14 @@ class PerfCharts {
+      */
+     _hoverSignatures = new WeakMap();
+ 
++    /**
++     * The colors of the theme, read when first drawn after a change of theme.
++     *
++     * @type {PerfPalette|null}
++     * @private
++     */
++    _pal = null;
++
+     /**
+      * Redraws the charts and the timeline as soon as their boxes change size, before the browser
+      * paints them stretched.
+@@ -1120,6 +1172,15 @@ class PerfCharts {
+         this.onChange();
+     }
+ 
++    /**
++     * Reads the colors of the theme again and redraws with them, as after the theme changed.
++     */
++    restyle() {
++        this._pal = null;
++        this._hoverSignatures = new WeakMap();
++        this.invalidate();
++    }
++
+     /**
+      * Asks for everything to be redrawn on the next {@link update}.
+      */
+@@ -1193,6 +1254,7 @@ class PerfCharts {
+         if (width <= this._gutter || height <= 0) return null;
+         const ctx = canvas.getContext('2d');
+         if (!ctx) return null;
++        if (!this._pal?.ok) this._pal = this._palette(canvas);
+         const ratio = canvas.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+         const w = Math.round(width * ratio);
+         const h = Math.round(height * ratio);
+@@ -1207,6 +1269,49 @@ class PerfCharts {
+         return { ctx, width, height };
+     }
+ 
++    /**
++     * @param {HTMLElement} el - An element of the panel, to read the theme tokens from.
++     * @returns {PerfPalette} The colors to draw in.
++     * @private
++     */
++    _palette(el) {
++        const style = /** @type {Window} */ (el.ownerDocument.defaultView).getComputedStyle(el);
++        const v = name => style.getPropertyValue(name).trim();
++        const ink = Object.fromEntries(INK.map(n => [n, `rgba(${v('--pci-ink')}, ${n / 100})`]));
++        const bg = luminance(channels(v('--pci-bg')));
++        const cache = { 3: new Map(), 4.5: new Map() };
++
++        // a series color as it is on a dark background; on a light one darkened, keeping its hue,
++        // until it stands out from it: 3:1 for a mark, 4.5:1 for text
++        const tint = (color, ratio = 3) => {
++            if (bg < 0.5) return color;
++            let out = cache[ratio].get(color);
++            if (!out) {
++                const [r, g, b] = channels(color);
++                let k = 1;
++                while (k > 0 && (bg + 0.05) / (luminance([r * k, g * k, b * k]) + 0.05) < ratio) k -= 0.02;
++                k = Math.max(0, k);
++                out = `rgb(${Math.round(r * k)}, ${Math.round(g * k)}, ${Math.round(b * k)})`;
++                cache[ratio].set(color, out);
++            }
++            return out;
++        };
++        return {
++            ok: !!v('--pci-bg'),
++            body: v('--pci-text-body'),
++            secondary: v('--pci-text-secondary'),
++            label: v('--pci-text-label'),
++            muted: v('--pci-text-muted'),
++            faint: v('--pci-text-faint'),
++            strong: v('--pci-text-strong'),
++            gap: v('--pci-gap'),
++            backing: `rgba(${channels(v('--pci-bar')).join(', ')}, 0.75)`,
++            ink,
++            tint,
++            text: color => tint(color, 4.5)
++        };
++    }
++
+     /**
+      * @param {HTMLElement} box - The charts or the timeline.
+      * @returns {{ width: number, height: number }} Its size, as the resize observer reported it, or
+@@ -1463,7 +1568,7 @@ class PerfCharts {
+                 // its title alone, with the figure of the frame shown
+                 this._sectionTitle(ctx, chart.key, chart.title, top, false);
+                 if (capture.has(shown)) {
+-                    ctx.fillStyle = shape.parts.length === 1 ? shape.parts[0].color : '#b9c4c7';
++                    ctx.fillStyle = shape.parts.length === 1 ? this._pal.text(shape.parts[0].color) : this._pal.secondary;
+                     ctx.fillText(chart.format(totals[capture.slot(shown)]), this._gutter + 4, top + 2);
+                 }
+                 chartsBottom += SECTION_TITLE + CHART_GAP;
+@@ -1471,7 +1576,7 @@ class PerfCharts {
+             }
+             chartsBottom += chartHeight + CHART_GAP;
+             this._rows.push({ top, height: chartHeight, chart: index });
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
++            ctx.fillStyle = this._pal.ink[3];
+             ctx.fillRect(this._gutter, top, plot, chartHeight);
+ 
+             // the frame each column shows: its largest in this chart
+@@ -1493,10 +1598,10 @@ class PerfCharts {
+             // the frame chart the hitches
+             const hitchAbove = chart.key === 'frame' && Number.isFinite(median) ? HITCH_FACTOR * median : Infinity;
+             PerfCharts._drawStack(ctx, shape, totals, slots, wide ? null : pick, visibleFrom, bars, barX, barW, top, chartHeight, scale, hitchAbove,
+-                this._ints('stackBase', bars), this._floats('stackSum', bars));
++                this._ints('stackBase', bars), this._floats('stackSum', bars), this._pal);
+ 
+             if (chart.timing && budget <= scale) {
+-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
++                ctx.strokeStyle = this._pal.ink[45];
+                 ctx.setLineDash(DASH);
+                 ctx.beginPath();
+                 const y = Math.round(toY(budget)) + 0.5;
+@@ -1507,19 +1612,19 @@ class PerfCharts {
+             }
+ 
+             if (peakCount === 0 && chart.empty && capture.count) {
+-                this._message(ctx, chart.empty, '#7f8f93', plot, top + chartHeight / 2 - 5);
++                this._message(ctx, chart.empty, this._pal.muted, plot, top + chartHeight / 2 - 5);
+             }
+ 
+             // the name and the figure of the frame shown beside the chart, its scale in its corner
+             ctx.font = BOLD;
+-            ctx.fillStyle = '#dbe2e4';
++            ctx.fillStyle = this._pal.body;
+             this._gutterText(ctx, `▾ ${chart.title}`, 4, top + 2);
+             ctx.font = FONT;
+             if (capture.has(shown)) {
+-                ctx.fillStyle = shape.parts.length === 1 ? shape.parts[0].color : '#b9c4c7';
++                ctx.fillStyle = shape.parts.length === 1 ? this._pal.text(shape.parts[0].color) : this._pal.secondary;
+                 this._gutterText(ctx, chart.format(totals[capture.slot(shown)]), 14, top + 14);
+             }
+-            PerfCharts._label(ctx, chart.format(scale), width - 3, top + 2, 'right');
++            this._label(ctx, chart.format(scale), width - 3, top + 2, 'right');
+         }
+ 
+         // the time of each script type, stacked beside the list of them
+@@ -1536,7 +1641,7 @@ class PerfCharts {
+                 countersTop + SECTION_TITLE, RESOURCE_ROW, width, plot, lo, hi, wide, visibleFrom, visibleTo, bars, barX, barW, true) : null;
+         if (countersOpen && !counters.length) {
+             const text = capture.supports.counters ? 'Counters the app sets in app.stats.user show here' : 'This engine has no app.stats.user for counters of the app';
+-            this._message(ctx, text, '#7f8f93', plot, countersTop + SECTION_TITLE + RESOURCE_ROW / 2 - 5);
++            this._message(ctx, text, this._pal.muted, plot, countersTop + SECTION_TITLE + RESOURCE_ROW / 2 - 5);
+         }
+ 
+         // what loaded, on the time axis
+@@ -1578,15 +1683,15 @@ class PerfCharts {
+                 const kind = EVENT_KINDS[k];
+                 const top = eventsTop + SECTION_TITLE + r * EVENT_ROW;
+                 this._rows.push({ top, height: EVENT_ROW, kind: k });
+-                ctx.fillStyle = r % 2 ? 'rgba(255, 255, 255, 0.02)' : 'rgba(255, 255, 255, 0.04)';
++                ctx.fillStyle = this._pal.ink[r % 2 ? 2 : 4];
+                 ctx.fillRect(this._gutter, top, plot, EVENT_ROW);
+                 const unsupported = !!eventUnsupported(capture, kind.key);
+                 const on = !unsupported && !this.hidden.has(`events:${kind.key}`);
+-                PerfCharts._checkbox(ctx, 10.5, top + 1.5, unsupported ? '#56656a' : kind.color, on);
+-                ctx.fillStyle = on ? '#b9c4c7' : '#56656a';
++                PerfCharts._checkbox(ctx, 10.5, top + 1.5, unsupported ? this._pal.faint : this._pal.tint(kind.color), on);
++                ctx.fillStyle = on ? this._pal.secondary : this._pal.faint;
+                 this._gutterText(ctx, kind.short ?? kind.name, 23, top);
+                 if (!on) continue;
+-                ctx.fillStyle = kind.color;
++                ctx.fillStyle = this._pal.tint(kind.color);
+                 PerfCharts._drawMarks(ctx, masks, 1 << k, bars, barX, barW, top + 1, EVENT_ROW - 2);
+             }
+         }
+@@ -1600,7 +1705,7 @@ class PerfCharts {
+         if (capture.count === 0) {
+             const first = this._rows.find(row => row.chart !== undefined);
+             const y = first ? first.top + first.height / 2 - 5 : 2;
+-            this._message(ctx, capture.recording ? 'Recording…' : 'Press Record to capture frames', '#93a2a6', plot, y);
++            this._message(ctx, capture.recording ? 'Recording…' : 'Press Record to capture frames', this._pal.label, plot, y);
+         }
+     }
+ 
+@@ -1652,9 +1757,9 @@ class PerfCharts {
+         ctx.save();
+         for (const row of LOADING_ROWS) {
+             this._rows.push({ top: y, height: row.height, loading: row.key });
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
++            ctx.fillStyle = this._pal.ink[3];
+             ctx.fillRect(this._gutter, y, plot, row.height);
+-            ctx.fillStyle = '#b9c4c7';
++            ctx.fillStyle = this._pal.secondary;
+             this._gutterText(ctx, row.name, 10, y + (row.height - 10) / 2);
+             ctx.save();
+             ctx.beginPath();
+@@ -1666,7 +1771,7 @@ class PerfCharts {
+                 pixels.sort((a, b) => a.x0 - b.x0);
+                 for (let i = 0; i < pixels.length; i++) {
+                     const item = pixels[i];
+-                    ctx.fillStyle = MILESTONE_COLOR;
++                    ctx.fillStyle = this._pal.text(MILESTONE_COLOR);
+                     ctx.fillRect(Math.round(item.x0), y, 1, row.height);
+                     // named where there is room before the next
+                     const room = (pixels[i + 1]?.x0 ?? this._gutter + plot) - item.x0 - 6;
+@@ -1686,7 +1791,7 @@ class PerfCharts {
+                     const load = item.load;
+                     const ly = y + 1 + lane * (ASSET_LANE + 1);
+                     const color = load.failed ? FAILED_COLOR : ASSET_COLORS[load.type] ?? ASSET_COLOR;
+-                    ctx.fillStyle = color;
++                    ctx.fillStyle = this._pal.tint(color);
+                     ctx.globalAlpha = 0.45;
+                     ctx.fillRect(Math.round(item.x0), ly, Math.max(1, Math.round(item.x1 - item.x0)), ASSET_LANE);
+                     ctx.globalAlpha = 1;
+@@ -1707,13 +1812,13 @@ class PerfCharts {
+                 }
+                 let most = 0;
+                 for (let c = 0; c < plot; c++) most = Math.max(most, counts[c]);
+-                ctx.fillStyle = REQUEST_COLOR;
++                ctx.fillStyle = this._pal.tint(REQUEST_COLOR);
+                 for (let c = 0; c < plot; c++) {
+                     if (!counts[c]) continue;
+                     const h = Math.max(1, Math.round((counts[c] / most) * (row.height - 2)));
+                     ctx.fillRect(this._gutter + c, y + row.height - 1 - h, 1, h);
+                 }
+-                if (most) PerfCharts._label(ctx, `${most}`, this._gutter + plot - 3, y + 1, 'right');
++                if (most) this._label(ctx, `${most}`, this._gutter + plot - 3, y + 1, 'right');
+             }
+             ctx.restore();
+             y += row.height + 1;
+@@ -1768,10 +1873,10 @@ class PerfCharts {
+         if (capture.isStartup(first)) {
+             const x = Math.round(this._xOf(first));
+             const w = Math.max(1, Math.round(this._wOf(first)));
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
++            ctx.fillStyle = this._pal.ink[5];
+             ctx.fillRect(x, 0, w, chartsBottom);
+             // hatched, as it has no figures of a frame
+-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
++            ctx.strokeStyle = this._pal.ink[7];
+             ctx.beginPath();
+             for (let i = -chartsBottom; i < w; i += 8) {
+                 ctx.moveTo(x + i, chartsBottom);
+@@ -1781,7 +1886,7 @@ class PerfCharts {
+             // labelled at the left of what is in view of it
+             const left = Math.max(x, this._gutter);
+             const label = PerfCharts._fit(ctx, 'Startup', formatDuration(capture.get('width', first)), Math.min(x + w, this._gutter + plot) - left - 8);
+-            if (label) PerfCharts._label(ctx, label, left + 4, 16, 'left');
++            if (label) this._label(ctx, label, left + 4, 16, 'left');
+         }
+         // the gaps, a break line in each with how long it was
+         for (let seq = first + 1; seq < capture.end; seq++) {
+@@ -1789,13 +1894,13 @@ class PerfCharts {
+             if (!(gap > 0)) continue;
+             const x1 = Math.round(this._xOf(seq));
+             const x0 = Math.round(this._xOf(seq - 1) + this._wOf(seq - 1));
+-            ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
++            ctx.fillStyle = this._pal.gap;
+             ctx.fillRect(x0, 0, Math.max(1, x1 - x0), chartsBottom);
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
++            ctx.fillStyle = this._pal.ink[35];
+             ctx.fillRect(Math.round((x0 + x1) / 2), 0, 1, chartsBottom);
+             const label = `+${formatDuration(gap)}`;
+             const left = Math.max(x0, this._gutter);
+-            if (ctx.measureText(label).width + 6 < Math.min(x1, this._gutter + plot) - left) PerfCharts._label(ctx, label, left + 3, 16, 'left');
++            if (ctx.measureText(label).width + 6 < Math.min(x1, this._gutter + plot) - left) this._label(ctx, label, left + 3, 16, 'left');
+         }
+         ctx.restore();
+     }
+@@ -1889,9 +1994,10 @@ class PerfCharts {
+      * @param {number} hitchAbove - The total a hitch takes over, Infinity for none.
+      * @param {Int32Array} base - Room for where the stack of each bar has got to.
+      * @param {Float64Array} sums - Room for the sum of each bar so far.
++     * @param {PerfPalette} pal - The colors of the theme.
+      * @private
+      */
+-    static _drawStack(ctx, shape, totals, slots, pick, visibleFrom, bars, barX, barW, top, height, scale, hitchAbove, base, sums) {
++    static _drawStack(ctx, shape, totals, slots, pick, visibleFrom, bars, barX, barW, top, height, scale, hitchAbove, base, sums, pal) {
+         const { parts, lines, partData, lineData } = shape;
+         const bottom = top + height;
+         // a part at a time across every bar, so its color is set once: setting it per bar parses
+@@ -1900,7 +2006,7 @@ class PerfCharts {
+         sums.fill(0);
+         for (let n = 0; n < parts.length; n++) {
+             const data = partData[n];
+-            ctx.fillStyle = parts[n].color;
++            ctx.fillStyle = pal.tint(parts[n].color);
+             for (let i = 0; i < bars; i++) {
+                 const seq = pick ? pick[i] : visibleFrom + i;
+                 const w = barW[i];
+@@ -1917,7 +2023,7 @@ class PerfCharts {
+         }
+         for (let n = 0; n < lines.length; n++) {
+             const data = lineData[n];
+-            ctx.fillStyle = lines[n].color;
++            ctx.fillStyle = pal.tint(lines[n].color);
+             for (let i = 0; i < bars; i++) {
+                 const seq = pick ? pick[i] : visibleFrom + i;
+                 if (seq < 0 || barW[i] <= 0) continue;
+@@ -1926,7 +2032,7 @@ class PerfCharts {
+             }
+         }
+         // the spikes cut off by the scale, and above them the hitches
+-        for (const [above, color, h] of [[scale, '#ffffff', 2], [hitchAbove, '#ff3b30', 3]]) {
++        for (const [above, color, h] of [[scale, pal.strong, 2], [hitchAbove, '#ff3b30', 3]]) {
+             if (above === Infinity) continue;
+             ctx.fillStyle = color;
+             for (let i = 0; i < bars; i++) {
+@@ -2077,10 +2183,10 @@ class PerfCharts {
+         const rows = Math.max(SCRIPT_CHART_ROWS, list.length + controls.length);
+         const height = rows * SCRIPT_ROW;
+         this._legendSignature = legend.signature;
+-        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
++        ctx.fillStyle = this._pal.ink[3];
+         ctx.fillRect(this._gutter, top, plot, height);
+         if (!list.length) {
+-            this._message(ctx, this._scriptsEmpty(), '#7f8f93', plot, top + height / 2 - 5);
++            this._message(ctx, this._scriptsEmpty(), this._pal.muted, plot, top + height / 2 - 5);
+             return null;
+         }
+ 
+@@ -2128,7 +2234,7 @@ class PerfCharts {
+             const entry = order[r];
+             if (entry?.control) {
+                 this._rows.push({ top: y, height: SCRIPT_ROW, lines: 'scripts', index: -1, control: entry.control });
+-                ctx.fillStyle = '#93a2a6';
++                ctx.fillStyle = this._pal.label;
+                 this._gutterText(ctx, entry.control === 'more' ? `▸ ${Math.min(SCRIPT_ROWS, legend.others)} more` : '▴ Fewer', 10, y + 1);
+                 continue;
+             }
+@@ -2136,8 +2242,8 @@ class PerfCharts {
+             this._rows.push({ top: y, height: SCRIPT_ROW, lines: 'scripts', index: i });
+             if (i < 0) continue;
+             const line = list[i];
+-            PerfCharts._checkbox(ctx, 10.5, y + 2.5, line.color, !hidden[i]);
+-            ctx.fillStyle = hidden[i] ? '#56656a' : '#b9c4c7';
++            PerfCharts._checkbox(ctx, 10.5, y + 2.5, this._pal.tint(line.color), !hidden[i]);
++            ctx.fillStyle = hidden[i] ? this._pal.faint : this._pal.secondary;
+             this._gutterText(ctx, `${line.pinned ? '📌' : ''}${line.name}`, 23, y + 1);
+         }
+         // stacked from the first of the list up, so the longest is the steady base and the others
+@@ -2160,8 +2266,8 @@ class PerfCharts {
+         /** @type {PerfShape} */
+         const shape = { total: 'scriptsTotal', parts, lines: NO_PARTS, partData, lineData: [], reduced: false };
+         PerfCharts._drawStack(ctx, shape, sums, slots, wide ? null : pick, visibleFrom, bars, barX, barW, top, height, scale, Infinity,
+-            this._ints('stackBase', bars), this._floats('stackSum', bars));
+-        PerfCharts._label(ctx, formatMs(scale), width - 3, top + 1, 'right');
++            this._ints('stackBase', bars), this._floats('stackSum', bars), this._pal);
++        this._label(ctx, formatMs(scale), width - 3, top + 1, 'right');
+         const levels = { top, bottom: top + height, min: 0, max: scale, format: formatMs };
+         return { lines: list, format: formatMs, pick, min: 0, max: scale, levels, values: rings, stacked: true, legend };
+     }
+@@ -2210,7 +2316,7 @@ class PerfCharts {
+         const d = capture.data;
+         const slots = capture.slots;
+         const height = lines.length * rowHeight;
+-        ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
++        ctx.fillStyle = this._pal.ink[3];
+         ctx.fillRect(this._gutter, top, plot, height);
+ 
+         // the list, a box each, ticked while the line shows
+@@ -2222,8 +2328,8 @@ class PerfCharts {
+             const y = top + i * rowHeight;
+             this._rows.push({ top: y, height: rowHeight, lines: section, index: i });
+             const on = !line.unsupported && !this.hidden.has(`${section}:${line.key}`);
+-            PerfCharts._checkbox(ctx, 10.5, y + 2.5, line.unsupported ? '#56656a' : line.color, on);
+-            ctx.fillStyle = on ? '#b9c4c7' : '#56656a';
++            PerfCharts._checkbox(ctx, 10.5, y + 2.5, line.unsupported ? this._pal.faint : this._pal.tint(line.color), on);
++            ctx.fillStyle = on ? this._pal.secondary : this._pal.faint;
+             this._gutterText(ctx, line.name, 23, y + 1);
+             if (!on) continue;
+             PerfCharts._rangeOf(line.values ?? d[line.key], slots, visibleFrom, visibleTo, range);
+@@ -2253,7 +2359,7 @@ class PerfCharts {
+                     lineMin = (lineMin + lineMax) / 2 - spread / 2;
+                     lineMax = lineMin + spread;
+                 }
+-                ctx.strokeStyle = line.color;
++                ctx.strokeStyle = this._pal.tint(line.color);
+                 PerfCharts._drawLine(ctx, values, slots, wide ? null : pick, visibleFrom, bars, barX, barW, top + height - 2, height - 4, lineMin, lineMax);
+             }
+             ctx.lineWidth = 1;
+@@ -2275,12 +2381,12 @@ class PerfCharts {
+         for (let i = 0; i < lines.length; i++) {
+             const line = lines[i];
+             if (line.unsupported || this.hidden.has(`${section}:${line.key}`)) continue;
+-            ctx.strokeStyle = line.color;
++            ctx.strokeStyle = this._pal.tint(line.color);
+             PerfCharts._drawLine(ctx, line.values ?? d[line.key], slots, wide ? null : pick, visibleFrom, bars, barX, barW, top + height - 2, height - 4, min, max);
+         }
+         ctx.lineWidth = 1;
+-        PerfCharts._label(ctx, format(max), width - 3, top + 1, 'right');
+-        PerfCharts._label(ctx, format(min), width - 3, top + height - 12, 'right');
++        this._label(ctx, format(max), width - 3, top + 1, 'right');
++        this._label(ctx, format(min), width - 3, top + height - 12, 'right');
+         return drawn;
+     }
+ 
+@@ -2372,7 +2478,7 @@ class PerfCharts {
+     _sectionTitle(ctx, key, title, top, open) {
+         this._rows.push({ top, height: SECTION_TITLE, section: key });
+         ctx.font = BOLD;
+-        ctx.fillStyle = '#dbe2e4';
++        ctx.fillStyle = this._pal.body;
+         this._gutterText(ctx, `${open ? '▾' : '▸'} ${title}`, 4, top + 2);
+         ctx.font = FONT;
+     }
+@@ -2397,7 +2503,7 @@ class PerfCharts {
+         if (this.range && capture.has(this.range.from) && capture.has(this.range.to)) {
+             const x0 = this._xOf(this.range.from);
+             const x1 = this._xOf(this.range.to) + this._wOf(this.range.to);
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
++            ctx.fillStyle = this._pal.ink[10];
+             ctx.fillRect(x0, 0, Math.max(1, x1 - x0), bottom);
+         }
+         // an entry wide enough is covered whole and edged, a narrower one marked by a line through
+@@ -2419,18 +2525,18 @@ class PerfCharts {
+         };
+         const shown = capture.count ? this.shown : -1;
+         if (this._hover >= 0 && capture.has(this._hover) && this._hover !== shown) {
+-            mark(this._hover, 'rgba(255, 255, 255, 0.1)', 'rgba(255, 255, 255, 0.4)');
++            mark(this._hover, this._pal.ink[10], this._pal.ink[40]);
+         }
+-        if (shown >= 0) mark(shown, 'rgba(255, 255, 255, 0.22)', '#ffffff');
++        if (shown >= 0) mark(shown, this._pal.ink[22], this._pal.strong);
+         ctx.restore();
+         this._drawDivider(ctx, bottom);
+ 
+         // the level under the pointer, across the chart it is over, with its value at the left
+         const level = this._level;
+         if (level) {
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
++            ctx.fillStyle = this._pal.ink[60];
+             ctx.fillRect(this._gutter, level.y, plot, 1);
+-            PerfCharts._label(ctx, level.format(level.value), this._gutter + 4, level.y - 13 < 0 ? level.y + 3 : level.y - 13, 'left');
++            this._label(ctx, level.format(level.value), this._gutter + 4, level.y - 13 < 0 ? level.y + 3 : level.y - 13, 'left');
+         }
+     }
+ 
+@@ -2442,12 +2548,12 @@ class PerfCharts {
+      * @private
+      */
+     _drawDivider(ctx, height) {
+-        ctx.fillStyle = this._dividerHot ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.07)';
++        ctx.fillStyle = this._pal.ink[this._dividerHot ? 45 : 7];
+         ctx.fillRect(this._gutter - (this._dividerHot ? 3 : 2), 0, this._dividerHot ? 2 : 1, height);
+     }
+ 
+     /**
+-     * Draws a label over a dark backing, to read over the bars.
++     * Draws a label over a backing in the color of the toolbar, to read over the bars.
+      *
+      * @param {CanvasRenderingContext2D} ctx - The context.
+      * @param {string} text - The text.
+@@ -2456,12 +2562,12 @@ class PerfCharts {
+      * @param {'left'|'right'} align - Which side the anchor is on.
+      * @private
+      */
+-    static _label(ctx, text, x, y, align) {
++    _label(ctx, text, x, y, align) {
+         const w = ctx.measureText(text).width;
+         const left = align === 'left' ? x : x - w;
+-        ctx.fillStyle = 'rgba(19, 25, 27, 0.75)';
++        ctx.fillStyle = this._pal.backing;
+         ctx.fillRect(left - 2, y - 1, w + 4, 12);
+-        ctx.fillStyle = '#dbe2e4';
++        ctx.fillStyle = this._pal.body;
+         ctx.fillText(text, left, y);
+     }
+ 
+@@ -3050,12 +3156,12 @@ class PerfCharts {
+         const lane = Object.fromEntries(lanes.map(l => [l.key, l]));
+         this._lanes = lanes;
+         for (const { name, y, h } of lanes) {
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
++            ctx.fillStyle = this._pal.ink[3];
+             ctx.fillRect(this._gutter, y, plot, h);
+-            ctx.fillStyle = '#b9c4c7';
++            ctx.fillStyle = this._pal.secondary;
+             this._gutterText(ctx, name, 6, y + (h - 10) / 2);
+         }
+-        ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
++        ctx.fillStyle = this._pal.ink[10];
+         for (const separator of separators) ctx.fillRect(4, Math.round(separator), width - 4, 1);
+ 
+         // the bars, cut to the plot while zoomed in; an instant, or a span too short to see, is
+@@ -3072,7 +3178,7 @@ class PerfCharts {
+             const x0 = toX(bar.start);
+             const x1 = Math.max(x0 + 1, toX(bar.start + Math.max(0, bar.duration)));
+             if (x1 < this._gutter || x0 > width) continue;
+-            ctx.fillStyle = bar.color;
++            ctx.fillStyle = this._pal.tint(bar.color);
+             // the passes of a run are told apart by a gap, where there is room for one
+             const inRun = bar.run !== undefined;
+             ctx.fillRect(x0, row.y, x1 - x0 - (inRun && x1 - x0 >= 3 ? 1 : 0), row.h);
+@@ -3094,17 +3200,17 @@ class PerfCharts {
+         const lineTop = lane.cpu.y - 2;
+         const lastLane = lanes[lanes.length - 1];
+         const lineHeight = lastLane.y + lastLane.h + 2 - lineTop;
+-        ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
++        ctx.fillStyle = this._pal.ink[60];
+         ctx.fillRect(Math.min(width - 1, toX(interval)), lineTop, 1, lineHeight);
+         if (Number.isFinite(budget)) {
+-            ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
++            ctx.fillStyle = this._pal.ink[25];
+             ctx.fillRect(toX(budget), lineTop, 1, lineHeight);
+         }
+         ctx.restore();
+ 
+         // a scale of milliseconds along the bottom, over the part in view
+         const step = niceCeil(span / 8);
+-        ctx.fillStyle = '#7f8f93';
++        ctx.fillStyle = this._pal.muted;
+         let labelled = false;
+         for (let i = Math.ceil(from / step); i * step <= from + span; i++) {
+             // rounded, as adding up fractional steps drifts off the decimals
+@@ -3133,12 +3239,12 @@ class PerfCharts {
+     _drawTimelineTitle(ctx, model, open) {
+         const title = `${open ? '▾' : '▸'} ${model.title}`;
+         ctx.font = BOLD;
+-        ctx.fillStyle = '#dbe2e4';
++        ctx.fillStyle = this._pal.body;
+         ctx.fillText(title, 4, 2);
+         const titleWidth = ctx.measureText(title).width;
+         ctx.font = FONT;
+         this._timelineTitleEnd = 4 + titleWidth;
+-        PerfCharts._label(ctx, formatMs(model.interval), Math.max(this._gutter, 12 + titleWidth), 2, 'left');
++        this._label(ctx, formatMs(model.interval), Math.max(this._gutter, 12 + titleWidth), 2, 'left');
+     }
+ 
+     /**
+@@ -3471,7 +3577,7 @@ class PerfCharts {
+                 if (line.color) {
+                     const swatch = doc.createElement('span');
+                     swatch.className = 'pci-perf-swatch';
+-                    swatch.style.background = line.color;
++                    swatch.style.background = this._pal?.tint(line.color) ?? line.color;
+                     lineEl.appendChild(swatch);
+                 }
+                 lineEl.appendChild(doc.createTextNode(line.text));
+diff --git a/src/styles.js b/src/styles.js
+index f94172c..ef68155 100644
+--- a/src/styles.js
++++ b/src/styles.js
+@@ -1,10 +1,10 @@
+ /**
+  * One muted tone per nesting level, cycling, for the indent guides of the property view, so a
+- * nested row can be read back to its parent.
++ * nested row can be read back to its parent. Theme tokens, so they follow the theme.
+  *
+  * @type {string[]}
+  */
+-const INDENT_COLORS = ['#3f4a5f', '#4a4459', '#3f5450', '#55503f'];
++const INDENT_COLORS = [0, 1, 2, 3].map(i => `var(--pci-indent-${i})`);
+ 
+ /**
+  * The same tones brighter, for the brackets of the lists. A bracket is the only thing telling which
+@@ -12,7 +12,7 @@ const INDENT_COLORS = ['#3f4a5f', '#4a4459', '#3f5450', '#55503f'];
+  *
+  * @type {string[]}
+  */
+-const BRACKET_COLORS = ['#6a7fa8', '#8a76a8', '#62968a', '#a39564'];
++const BRACKET_COLORS = [0, 1, 2, 3].map(i => `var(--pci-bracket-${i})`);
+ 
+ /**
+  * The line icons of the toolbar, as the contents of a 24x24 SVG drawn with a 2px round stroke, in
+@@ -50,29 +50,22 @@ const ICON_RULES = Object.entries(ICONS).map(([name, body]) => {
+ }).join('\n');
+ 
+ /**
+- * Stylesheet for the entity inspector panel. Injected into the panel's shadow root, so nothing
+- * here leaks into the page and nothing in the page leaks in. Its palette matches the examples
+- * browser.
++ * The colors of the dark theme, the default: the palette of the examples browser.
+  *
+  * @type {string}
+  */
+-const styles = /* css */ `
+-    :host {
+-        all: initial;
+-        display: block;
+-        /* native controls (selects, checkboxes) in their dark form */
+-        color-scheme: dark;
+-
+-        --pci-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+-        --pci-mono: ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
++const DARK = /* css */ `
+         --pci-bg: #182022;
+         --pci-bar: #13191b;
+         --pci-raised: #1f282a;
+         --pci-input: #121819;
++        --pci-ink: 255, 255, 255;
+         --pci-hover: rgba(255, 255, 255, 0.06);
+         --pci-pressed: rgba(255, 255, 255, 0.1);
+         --pci-border: rgba(255, 255, 255, 0.07);
+         --pci-border-strong: rgba(255, 255, 255, 0.12);
++        --pci-header-hover: #263133;
++        --pci-text-strong: #ffffff;
+         --pci-text: #eef2f3;
+         --pci-text-body: #dbe2e4;
+         --pci-text-secondary: #b9c4c7;
+@@ -85,6 +78,110 @@ const styles = /* css */ `
+         --pci-accent-strong: rgba(255, 102, 0, 0.24);
+         --pci-selected: rgba(255, 102, 0, 0.16);
+         --pci-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
++        --pci-gap: rgba(0, 0, 0, 0.35);
++        --pci-danger: #f14c4c;
++        --pci-danger-text: #ff8f8f;
++        --pci-record: #ff5a52;
++        --pci-note: #ffb4b4;
++        --pci-tag: #5a2a2a;
++        --pci-link: #9ad7ff;
++        --pci-match: #ffd28a;
++        --pci-code: #d4d4d4;
++        --pci-swatch-border: #55595f;
++        --pci-tm-same: #2e3a3c;
++        --pci-v-num: #b5cea8;
++        --pci-v-bool: #569cd6;
++        --pci-v-str: #ce9178;
++        --pci-v-obj: #dcdcaa;
++        --pci-v-ref: #4fc1ff;
++        --pci-indent-0: #3f4a5f;
++        --pci-indent-1: #4a4459;
++        --pci-indent-2: #3f5450;
++        --pci-indent-3: #55503f;
++        --pci-bracket-0: #6a7fa8;
++        --pci-bracket-1: #8a76a8;
++        --pci-bracket-2: #62968a;
++        --pci-bracket-3: #a39564;
++`;
++
++/**
++ * The colors of the light theme, each text color at least 4.5:1 on the backgrounds it sits on.
++ *
++ * @type {string}
++ */
++const LIGHT = /* css */ `
++        color-scheme: light;
++        --pci-bg: #f5f7f8;
++        --pci-bar: #e8edef;
++        --pci-raised: #ffffff;
++        --pci-input: #ffffff;
++        --pci-ink: 0, 0, 0;
++        --pci-hover: rgba(0, 0, 0, 0.05);
++        --pci-pressed: rgba(0, 0, 0, 0.09);
++        --pci-border: rgba(0, 0, 0, 0.09);
++        --pci-border-strong: rgba(0, 0, 0, 0.15);
++        --pci-header-hover: #e1e7e9;
++        --pci-text-strong: #000000;
++        --pci-text: #0d1416;
++        --pci-text-body: #1b2528;
++        --pci-text-secondary: #334043;
++        --pci-text-label: #47555a;
++        --pci-text-muted: #526166;
++        --pci-text-faint: #627176;
++        --pci-accent: #c24a00;
++        --pci-accent-text: #b34400;
++        --pci-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
++        --pci-gap: rgba(0, 0, 0, 0.06);
++        --pci-danger: #c0262d;
++        --pci-danger-text: #c0262d;
++        --pci-record: #c0262d;
++        --pci-note: #a8232a;
++        --pci-tag: #f9dcdc;
++        --pci-link: #075e9e;
++        --pci-match: #8f4f00;
++        --pci-code: #1b2528;
++        --pci-swatch-border: #9aa3a7;
++        --pci-tm-same: #dce3e5;
++        --pci-v-num: #0b7046;
++        --pci-v-bool: #0b55c4;
++        --pci-v-str: #a0321a;
++        --pci-v-obj: #735400;
++        --pci-v-ref: #075e9e;
++        --pci-indent-0: #c3cbdc;
++        --pci-indent-1: #d0c8dc;
++        --pci-indent-2: #bfd6d0;
++        --pci-indent-3: #dcd5bd;
++        --pci-bracket-0: #5a6f98;
++        --pci-bracket-1: #7a6698;
++        --pci-bracket-2: #4a8174;
++        --pci-bracket-3: #85773f;
++`;
++
++/**
++ * Stylesheet for the entity inspector panel. Injected into the panel's shadow root, so nothing
++ * here leaks into the page and nothing in the page leaks in. Dark unless the host's `data-theme`
++ * says light, or says auto (or nothing) in a window that prefers light; the media query is that
++ * of the window the panel is in, so it follows the panel into a popped-out window.
++ *
++ * @type {string}
++ */
++const styles = /* css */ `
++    :host {
++        all: initial;
++        display: block;
++        /* native controls (selects, checkboxes) in the theme's form */
++        color-scheme: dark;
++
++        --pci-font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
++        --pci-mono: ui-monospace, Menlo, Consolas, "Liberation Mono", monospace;
++${DARK}    }
++
++    :host([data-theme="light"]) {
++${LIGHT}    }
++
++    @media (prefers-color-scheme: light) {
++        :host(:not([data-theme="dark"])) {
++${LIGHT}        }
+     }
+ 
+     ::-webkit-scrollbar {
+@@ -100,17 +197,17 @@ const styles = /* css */ `
+     ::-webkit-scrollbar-thumb {
+         border: 3px solid transparent;
+         border-radius: 999px;
+-        background: rgba(255, 255, 255, 0.14) padding-box;
++        background: rgba(var(--pci-ink), 0.14) padding-box;
+     }
+ 
+     ::-webkit-scrollbar-thumb:hover {
+-        background-color: rgba(255, 255, 255, 0.26);
++        background-color: rgba(var(--pci-ink), 0.26);
+     }
+ 
+     @supports not selector(::-webkit-scrollbar) {
+         * {
+             scrollbar-width: thin;
+-            scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
++            scrollbar-color: rgba(var(--pci-ink), 0.18) transparent;
+         }
+     }
+ 
+@@ -204,7 +301,7 @@ const styles = /* css */ `
+         font: inherit;
+         font-weight: 500;
+         color: var(--pci-text-secondary);
+-        background: rgba(255, 255, 255, 0.07);
++        background: rgba(var(--pci-ink), 0.07);
+         border: none;
+         border-radius: 6px;
+         padding: 3px 10px;
+@@ -261,7 +358,7 @@ const styles = /* css */ `
+     .pci-icon-btn.pci-warn,
+     .pci-icon-btn.pci-warn:not(:disabled):hover {
+         background: rgba(241, 76, 76, 0.16);
+-        color: #ff8f8f;
++        color: var(--pci-danger-text);
+     }
+ 
+ ${ICON_RULES}
+@@ -440,14 +537,14 @@ ${ICON_RULES}
+         min-width: 20px;
+         padding: 0 4px;
+         color: var(--pci-text-secondary);
+-        background: rgba(255, 255, 255, 0.07);
++        background: rgba(var(--pci-ink), 0.07);
+         border: none;
+         border-radius: 4px;
+         cursor: pointer;
+     }
+ 
+     .pci-menu-button:not(:disabled):hover {
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+         background: var(--pci-accent-strong);
+     }
+ 
+@@ -506,7 +603,7 @@ ${ICON_RULES}
+         flex: 0 0 auto;
+         padding: 6px 8px;
+         border-bottom: 1px solid var(--pci-border);
+-        color: #ffb4b4;
++        color: var(--pci-note);
+         font-size: 11px;
+     }
+ 
+@@ -573,7 +670,7 @@ ${ICON_RULES}
+         width: 26px;
+         height: 22px;
+         border-radius: 6px;
+-        background: rgba(255, 255, 255, 0.07);
++        background: rgba(var(--pci-ink), 0.07);
+     }
+ 
+     .pci-icon-btn.pci-small::before {
+@@ -584,7 +681,7 @@ ${ICON_RULES}
+     .pci-btn.pci-record.pci-active,
+     .pci-btn.pci-record.pci-active:not(:disabled):hover {
+         background: rgba(241, 76, 76, 0.18);
+-        color: #ff5a52;
++        color: var(--pci-record);
+     }
+ 
+     /* shrinks with the part above the splitter, scrolling its charts */
+@@ -610,7 +707,7 @@ ${ICON_RULES}
+         position: relative;
+         height: 8px;
+         margin: 4px 8px 0;
+-        background: rgba(255, 255, 255, 0.05);
++        background: rgba(var(--pci-ink), 0.05);
+         border-radius: 4px;
+         cursor: pointer;
+         touch-action: none;
+@@ -621,13 +718,13 @@ ${ICON_RULES}
+         top: 0;
+         bottom: 0;
+         min-width: 12px;
+-        background: rgba(255, 255, 255, 0.3);
++        background: rgba(var(--pci-ink), 0.3);
+         border-radius: 4px;
+         cursor: grab;
+     }
+ 
+     .pci-perf-hscroll-thumb:hover {
+-        background: rgba(255, 255, 255, 0.45);
++        background: rgba(var(--pci-ink), 0.45);
+     }
+ 
+     .pci-perf-hscroll.pci-inactive,
+@@ -636,7 +733,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-perf-hscroll.pci-inactive .pci-perf-hscroll-thumb {
+-        background: rgba(255, 255, 255, 0.08);
++        background: rgba(var(--pci-ink), 0.08);
+     }
+ 
+     .pci-perf-timeline {
+@@ -692,8 +789,8 @@ ${ICON_RULES}
+         margin: 0 -4px;
+         padding-right: 4px;
+         border-radius: 3px;
+-        background: rgba(255, 255, 255, 0.1);
+-        color: #ffffff;
++        background: rgba(var(--pci-ink), 0.1);
++        color: var(--pci-text-strong);
+         font-weight: 600;
+     }
+ 
+@@ -702,7 +799,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-perf-hover-line.pci-muted {
+-        color: #93a2a6;
++        color: var(--pci-text-label);
+     }
+ 
+     .pci-perf-hover-line.pci-indent.pci-strong {
+@@ -767,7 +864,7 @@ ${ICON_RULES}
+ 
+     .pci-lrow.pci-selected {
+         background-color: var(--pci-selected);
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+     }
+ 
+     .pci-lrow.pci-dim .pci-cell-name,
+@@ -802,7 +899,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-lrow.pci-lrow-header:hover {
+-        background-color: #263133;
++        background-color: var(--pci-header-hover);
+     }
+ 
+     /* rows that only show figures, and headers with nothing to open */
+@@ -878,7 +975,7 @@ ${ICON_RULES}
+     .pci-cell-time {
+         flex-shrink: 0;
+         margin-left: auto;
+-        color: #b5cea8;
++        color: var(--pci-v-num);
+         font-family: var(--pci-mono);
+         font-size: 10.5px;
+     }
+@@ -889,12 +986,12 @@ ${ICON_RULES}
+         line-height: 13px;
+         padding: 0 4px;
+         border-radius: 4px;
+-        background: #5a2a2a;
+-        color: #ffb4b4;
++        background: var(--pci-tag);
++        color: var(--pci-note);
+     }
+ 
+     .pci-cell-tag-info {
+-        background: rgba(255, 255, 255, 0.07);
++        background: rgba(var(--pci-ink), 0.07);
+         color: var(--pci-text-secondary);
+     }
+ 
+@@ -903,7 +1000,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-cell.pci-link:hover {
+-        color: #9ad7ff;
++        color: var(--pci-link);
+     }
+ 
+     /* the snapshots of a tab, between its list and the properties */
+@@ -1117,7 +1214,7 @@ ${ICON_RULES}
+     /* comparing: a neutral box, with the bytes added or removed marked */
+     .pci-tm-leaf.pci-tm-cmp,
+     .pci-tm-legend i.pci-tm-same {
+-        background: #2e3a3c;
++        background: var(--pci-tm-same);
+         color: var(--pci-text);
+     }
+ 
+@@ -1189,7 +1286,7 @@ ${ICON_RULES}
+ 
+     .pci-row.pci-selected {
+         background: var(--pci-selected);
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+     }
+ 
+     .pci-row.pci-disabled .pci-name {
+@@ -1202,7 +1299,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-row.pci-match .pci-name {
+-        color: #ffd28a;
++        color: var(--pci-match);
+     }
+ 
+     .pci-arrow {
+@@ -1238,7 +1335,7 @@ ${ICON_RULES}
+         line-height: 13px;
+         padding: 0 4px;
+         border-radius: 4px;
+-        background: rgba(255, 255, 255, 0.07);
++        background: rgba(var(--pci-ink), 0.07);
+         color: var(--pci-text-secondary);
+     }
+ 
+@@ -1368,13 +1465,13 @@ ${ICON_RULES}
+         -webkit-user-select: text;
+     }
+ 
+-    .pci-v-num  { color: #b5cea8; }
+-    .pci-v-bool { color: #569cd6; }
+-    .pci-v-str  { color: #ce9178; }
++    .pci-v-num  { color: var(--pci-v-num); }
++    .pci-v-bool { color: var(--pci-v-bool); }
++    .pci-v-str  { color: var(--pci-v-str); }
+     .pci-v-null { color: var(--pci-text-muted); }
+-    .pci-v-obj  { color: #dcdcaa; }
+-    .pci-v-ref  { color: #4fc1ff; }
+-    .pci-v-err  { color: #f14c4c; }
++    .pci-v-obj  { color: var(--pci-v-obj); }
++    .pci-v-ref  { color: var(--pci-v-ref); }
++    .pci-v-err  { color: var(--pci-danger); }
+ 
+     /* an editable value reads as a text field, and its editor opens in the same place at the same size */
+     .pci-prop.pci-editable .pci-value {
+@@ -1412,7 +1509,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-edit.pci-invalid {
+-        border-color: #f14c4c;
++        border-color: var(--pci-danger);
+     }
+ 
+     .pci-link {
+@@ -1421,7 +1518,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-link:hover {
+-        color: #9ad7ff;
++        color: var(--pci-link);
+     }
+ 
+     .pci-expandable .pci-value, .pci-prop.pci-selectable {
+@@ -1429,7 +1526,7 @@ ${ICON_RULES}
+     }
+ 
+     .pci-selectable .pci-caret:hover {
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+     }
+ 
+     .pci-prop.pci-active {
+@@ -1437,11 +1534,11 @@ ${ICON_RULES}
+     }
+ 
+     .pci-prop.pci-active .pci-value {
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+     }
+ 
+     .pci-expandable .pci-value:hover {
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+     }
+ 
+     .pci-actions {
+@@ -1462,14 +1559,14 @@ ${ICON_RULES}
+         line-height: 14px;
+         padding: 0 6px;
+         color: var(--pci-text-secondary);
+-        background: rgba(255, 255, 255, 0.07);
++        background: rgba(var(--pci-ink), 0.07);
+         border: none;
+         border-radius: 4px;
+         cursor: pointer;
+     }
+ 
+     .pci-copy:hover, .pci-action:not(:disabled):hover {
+-        color: #ffffff;
++        color: var(--pci-text-strong);
+         background: var(--pci-selected);
+     }
+ 
+@@ -1485,7 +1582,7 @@ ${ICON_RULES}
+         font-family: var(--pci-mono);
+         font-size: 10.5px;
+         line-height: 15px;
+-        color: #d4d4d4;
++        color: var(--pci-code);
+         tab-size: 4;
+         counter-reset: line;
+         user-select: text;
+@@ -1518,7 +1615,7 @@ ${ICON_RULES}
+         height: 10px;
+         margin-right: 5px;
+         vertical-align: -1px;
+-        border: 1px solid #55595f;
++        border: 1px solid var(--pci-swatch-border);
+         border-radius: 2px;
+     }
+ 
